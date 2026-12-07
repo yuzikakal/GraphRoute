@@ -65,6 +65,7 @@ export const TILE_DARK_URL = 'https://server.arcgisonline.com/ArcGIS/rest/servic
 
 const TILE_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; Esri';
+
 /**
  * Create the Leaflet map once and attach it to the given DOM element id.
  * Safe to call more than once; subsequent calls are no-ops.
@@ -75,6 +76,8 @@ export function initMap(elementId, center, zoom, mapStyle, onMapClick) {
   const map = L.map(elementId, {
     center,
     zoom,
+    zoomSnap: 0.05,
+    zoomDelta: 0.5,
     zoomControl: true,
     attributionControl: true,
     preferCanvas: true,
@@ -617,11 +620,6 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
     marker.addTo(layer);
     registry.pendingLabelLayout.push({ marker, savedPosition: descriptor.savedPosition, syncLeader });
   });
-
-  if (isActiveRoute || true) {
-    // layers are attached/detached by the caller based on filter mode;
-    // creating them here is cheap and keeps this function idempotent.
-  }
 }
 
 /** Attach a route's layers to the map (used by filter-mode switching). */
@@ -650,8 +648,8 @@ export function hideRoute(routeId) {
 export function fitToRoute(route) {
   const { map } = registry;
   if (!map || !route.vertices.length) return;
-  const bounds = L.latLngBounds(route.vertices.map((v) => [v.lat, v.lng]));
-  map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16 });
+  const fullBounds = getRouteFullBounds(route) || L.latLngBounds(route.vertices.map((v) => [v.lat, v.lng]));
+  map.fitBounds(fullBounds, { padding: [36, 36], maxZoom: 16 });
 }
 
 export function fitToAllRoutes(routes) {
@@ -659,7 +657,7 @@ export function fitToAllRoutes(routes) {
   const allVertices = routes.flatMap((r) => r.vertices);
   if (!map || !allVertices.length) return;
   const bounds = L.latLngBounds(allVertices.map((v) => [v.lat, v.lng]));
-  map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16 });
+  map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
 }
 
 function waitForMapTiles(tileLayer) {
@@ -681,8 +679,38 @@ function waitForMapTiles(tileLayer) {
   });
 }
 
-/** Export the current map at A4 portrait dimensions and restore its view. */
-export async function exportMapPng(route) {
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Gagal memproses hasil tangkapan peta.'));
+    img.src = dataUrl;
+  });
+}
+
+function getRouteTotalDistanceKm(route) {
+  if (!route) return 0;
+  if (Number.isFinite(route.totalDistanceKm)) return route.totalDistanceKm;
+  return (route.edges || []).reduce((sum, edge) => sum + (Number(edge.distanceKm) || 0), 0);
+}
+
+function getRouteFullBounds(route) {
+  const points = [];
+  (route?.vertices || []).forEach((v) => points.push([v.lat, v.lng]));
+  (route?.edges || []).forEach((edge) => {
+    if (Array.isArray(edge.geometry)) {
+      edge.geometry.forEach((pt) => points.push(pt));
+    }
+  });
+  return points.length ? L.latLngBounds(points) : null;
+}
+
+/**
+ * Export the current map at high-resolution A4 portrait dimensions (2250 x 3180 px)
+ * and restore its view. Automatically zooms in (~1.5x closer) and stitches Top + Bottom
+ * slices seamlessly when route > 10 km.
+ */
+export async function exportMapPng(route, onStatus = () => {}) {
   const { map, tileDark, tileLight } = registry;
   const container = document.getElementById('gr-map');
   if (!map || !container) throw new Error('Peta belum siap untuk diekspor.');
@@ -691,31 +719,130 @@ export async function exportMapPng(route) {
   const originalCenter = map.getCenter();
   const originalZoom = map.getZoom();
   const tileLayer = map.hasLayer(tileLight) ? tileLight : tileDark;
+  const totalDistanceKm = getRouteTotalDistanceKm(route);
+  const fullBounds = getRouteFullBounds(route);
 
-  try {
+  const zoomControl = container.querySelector('.leaflet-control-zoom');
+  const attributionControl = container.querySelector('.leaflet-control-attribution');
+  const originalZoomDisplay = zoomControl ? zoomControl.style.display : '';
+  const originalAttrDisplay = attributionControl ? attributionControl.style.display : '';
+  if (zoomControl) zoomControl.style.display = 'none';
+
+  const applyBoxSize = (w, h) => {
     Object.assign(container.style, {
-      position: 'relative',
-      inset: 'auto',
-      width: '780px',
-      height: '1240px',
+      position: 'fixed',
+      top: '0px',
+      left: '0px',
+      right: 'auto',
+      bottom: 'auto',
+      width: `${w}px`,
+      height: `${h}px`,
+      minWidth: `${w}px`,
+      maxWidth: `${w}px`,
+      minHeight: `${h}px`,
+      maxHeight: `${h}px`,
+      zIndex: '9999',
       flex: 'none',
     });
     map.invalidateSize({ animate: false });
-    if (route?.vertices?.length) {
-      const bounds = L.latLngBounds(route.vertices.map((vertex) => [vertex.lat, vertex.lng]));
-      map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16 });
+  };
+
+  const captureAtView = async (centerLatLng, zoomLevel, w, h, pixelRatio, hideAttribution = false) => {
+    if (attributionControl) {
+      attributionControl.style.display = hideAttribution ? 'none' : originalAttrDisplay;
     }
+    applyBoxSize(w, h);
+    map.setView(centerLatLng, zoomLevel, { animate: false });
+
+    await new Promise((resolve) => setTimeout(resolve, 240));
     await waitForMapTiles(tileLayer);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+    return toPng(container, {
+      pixelRatio,
+      cacheBust: true,
+      backgroundColor: '#ffffff',
+    });
+  };
+
+  try {
+    if (totalDistanceKm > 10 && fullBounds && (route?.vertices?.length || 0) >= 2) {
+      // 2 potongan 900x636 = 900x1272 CSS px (tepat rasio A4 Portrait 1 : 1.414)
+      // Dengan pixelRatio 2.5 -> hasil akhir tajam 2250 x 3180 px
+      const sliceW = 900;
+      const sliceH = 636;
+
+      applyBoxSize(sliceW, sliceH);
+      const actualW = container.clientWidth || sliceW;
+      const actualH = container.clientHeight || sliceH;
+      const fullA4Height = actualH * 2;
+
+      // Hitung zoom presisi agar seluruh rute + label ujung V1..Vn muat di bidang 900x1272
+      const nw12 = map.project(fullBounds.getNorthWest(), 12);
+      const se12 = map.project(fullBounds.getSouthEast(), 12);
+      const spanX12 = Math.max(1, se12.x - nw12.x);
+      const spanY12 = Math.max(1, se12.y - nw12.y);
+
+      const usableW = Math.max(200, actualW - 220);
+      const usableH = Math.max(300, fullA4Height - 210);
+      const rawZoom = 12 + Math.log2(Math.min(usableW / spanX12, usableH / spanY12));
+      const targetZoom = Math.min(16.5, Math.max(11, Math.round(rawZoom * 20) / 20));
+
+      const routeCenter = fullBounds.getCenter();
+      const centerPx = map.project(routeCenter, targetZoom);
+
+      // Tata posisi label satu kali pada titik tengah rute sebelum memotret atas & bawah
+      map.setView(routeCenter, targetZoom, { animate: false });
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      completeLabelLayout(false);
+
+      const topCenter = map.unproject(L.point(centerPx.x, centerPx.y - actualH / 2), targetZoom);
+      const bottomCenter = map.unproject(L.point(centerPx.x, centerPx.y + actualH / 2), targetZoom);
+
+      onStatus(`Merender peta A4 tajam (zoom ${targetZoom.toFixed(2)})...`);
+      const topDataUrl = await captureAtView(topCenter, targetZoom, actualW, actualH, 2.5, true);
+      const bottomDataUrl = await captureAtView(bottomCenter, targetZoom, actualW, actualH, 2.5, false);
+
+      const [topImg, bottomImg] = await Promise.all([
+        loadImageFromDataUrl(topDataUrl),
+        loadImageFromDataUrl(bottomDataUrl),
+      ]);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = topImg.width;
+      canvas.height = topImg.height + bottomImg.height;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(topImg, 0, 0);
+      ctx.drawImage(bottomImg, 0, topImg.height);
+
+      return canvas.toDataURL('image/png');
+    }
+
+    // Mode 1 bingkai standar jika jarak rute <= 10 km (900x1272 @ 2.5x = 2250x3180 px)
+    applyBoxSize(900, 1272);
+    if (fullBounds) {
+      map.fitBounds(fullBounds.pad(0.08), { padding: [36, 36], maxZoom: 16, animate: false });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await waitForMapTiles(tileLayer);
+    completeLabelLayout(false);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
     return await toPng(container, {
-      pixelRatio: 3,
+      pixelRatio: 2.5,
       cacheBust: true,
       backgroundColor: '#ffffff',
     });
   } finally {
+    if (zoomControl) zoomControl.style.display = originalZoomDisplay;
+    if (attributionControl) attributionControl.style.display = originalAttrDisplay;
     if (originalStyle === null) container.removeAttribute('style');
     else container.setAttribute('style', originalStyle);
     map.setView(originalCenter, originalZoom, { animate: false });
     map.invalidateSize({ animate: false });
+    requestAnimationFrame(() => completeLabelLayout(false));
   }
 }
 

@@ -1142,7 +1142,10 @@ export function graphApp() {
       if (this.mapExporting) return;
       this.mapExporting = true;
       try {
-        const image = await exportMapPng(this.activeRoute ? structuredCloneRoute(this.activeRoute) : null);
+        const image = await exportMapPng(
+          this.activeRoute ? structuredCloneRoute(this.activeRoute) : null,
+          (msg) => this.showToast(msg)
+        );        
         const link = document.createElement('a');
         link.href = image;
         link.download = `graphroute-peta-a4-${new Date().toISOString().slice(0, 10)}.png`;
