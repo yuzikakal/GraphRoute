@@ -9,6 +9,15 @@ function vertexLabel(vertex, index) {
   return name ? `V${index + 1} (${name})` : `V${index + 1}`;
 }
 
+function latexText(value) {
+  const replacements = {
+    '\\': '\\textbackslash{}', '&': '\\&', '%': '\\%', '$': '\\$',
+    '#': '\\#', '_': '\\_', '{': '\\{', '}': '\\}', '~': '\\textasciitilde{}',
+    '^': '\\textasciicircum{}',
+  };
+  return String(value || '-').replace(/[\\&%$#_{}~^]/g, (character) => replacements[character]);
+}
+
 /** Plain-text path sequence, e.g. "P1 = (V1, e1, V2, e2, V3)" */
 export function pathSequence(route) {
   const parts = [];
@@ -47,11 +56,11 @@ export function routeMarkdown(route) {
     lines.push(`| V${i + 1} | ${v.name || '-'} | ${coord} |`);
   });
   lines.push('');
-  lines.push('| Sisi | Dari | Ke | Jarak w(e) (km) | Sumber |');
-  lines.push('|---|---|---|---|---|');
+  lines.push('| Sisi | Dari | Ke | Nama Jalan | Jarak w(e) (km) | Sumber |');
+  lines.push('|---|---|---|---|---|---|');
   route.edges.forEach((e, i) => {
     lines.push(
-      `| e${i + 1} | V${i + 1} | V${i + 2} | ${e.distanceKm.toFixed(2)} | ${e.fallback ? 'Haversine (fallback)' : 'OSRM'} |`
+      `| e${i + 1} | V${i + 1} | V${i + 2} | ${(e.streetName || 'Jalan Penghubung').replace(/\|/g, '\\|')} | ${e.distanceKm.toFixed(2)} | ${e.fallback ? 'Haversine (fallback)' : 'OSRM'} |`
     );
   });
   return lines.join('\n');
@@ -68,12 +77,12 @@ export function routeLatex(route) {
   lines.push('\\begin{table}[h]');
   lines.push('\\centering');
   lines.push(`\\caption{Simpul dan sisi pada ${route.shortName}}`);
-  lines.push('\\begin{tabular}{|c|l|c|}');
+  lines.push('\\begin{tabular}{|c|l|l|c|}');
   lines.push('\\hline');
-  lines.push('\\textbf{Sisi} & \\textbf{Segmen} & \\textbf{Jarak $w(e)$ (km)} \\\\');
+  lines.push('\\textbf{Sisi} & \\textbf{Segmen} & \\textbf{Nama Jalan} & \\textbf{Jarak $w(e)$ (km)} \\\\');
   lines.push('\\hline');
   route.edges.forEach((e, i) => {
-    lines.push(`$e_{${i + 1}}$ & $V_{${i + 1}} \\to V_{${i + 2}}$ & ${e.distanceKm.toFixed(2)} \\\\`);
+    lines.push(`$e_{${i + 1}}$ & $V_{${i + 1}} \\to V_{${i + 2}}$ & ${latexText(e.streetName || 'Jalan Penghubung')} & ${e.distanceKm.toFixed(2)} \\\\`);
   });
   lines.push('\\hline');
   lines.push('\\end{tabular}');

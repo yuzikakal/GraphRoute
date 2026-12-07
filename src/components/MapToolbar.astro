@@ -58,5 +58,18 @@
       </svg>
       Sesuaikan Tampilan
     </button>
+
+    <button
+      type="button"
+      @click="downloadMapPng()"
+      :disabled="mapExporting"
+      class="flex items-center justify-center gap-1.5 rounded-lg border border-navy-600 px-2.5 py-1.5 text-[11px] font-semibold text-accent-emerald transition-colors hover:border-accent-emerald/60 hover:bg-accent-emerald/10 disabled:cursor-wait disabled:opacity-60"
+      title="Unduh peta dalam format A4 portrait resolusi tinggi"
+    >
+      <svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 21h14" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span x-text="mapExporting ? 'Menyiapkan PNG…' : 'Download Peta A4 (PNG)'"></span>
+    </button>
   </div>
 </div>

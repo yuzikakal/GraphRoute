@@ -15,7 +15,7 @@
   </button>
 
   <aside
-    class="absolute inset-y-0 left-0 z-[1000] flex h-full w-[min(400px,calc(100vw-3rem))] flex-col overflow-hidden border-r border-navy-700 bg-navy-900/95 shadow-panel backdrop-blur transition-all duration-200 ease-in-out md:relative md:inset-auto"
+    class="absolute inset-y-0 left-0 z-[1100] flex h-full w-[min(400px,calc(100vw-3rem))] flex-col overflow-hidden border-r border-navy-700 bg-navy-900/95 shadow-panel backdrop-blur transition-all duration-200 ease-in-out md:relative md:inset-auto"
     :class="cleanMode ? 'pointer-events-none -translate-x-full opacity-0 md:w-0 md:translate-x-0' : mobileViewport ? (sidebarOpen ? 'translate-x-0 opacity-100' : '-translate-x-full opacity-0 pointer-events-none') : 'translate-x-0 opacity-100'"
     :aria-hidden="cleanMode || (mobileViewport && !sidebarOpen)"
     :inert="cleanMode || (mobileViewport && !sidebarOpen)"

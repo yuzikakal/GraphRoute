@@ -10,14 +10,64 @@ import MapStatus from "../components/MapStatus.astro";
     x-data="graphApp()"
     x-init="init()"
     x-cloak
-    class="relative h-screen w-screen flex overflow-hidden bg-navy-950"
-    :class="mapStyle === 'light' ? 'light-map' : ''"
+    class="relative h-[100dvh] w-screen flex min-h-0 overflow-hidden bg-navy-950"
+    :class="[mapStyle === 'light' ? 'light-map' : '', mapPickTarget ? 'gr-map-picking' : '']"
   >
     <!-- ================================================================ -->
     <!-- SIDEBAR                                                           -->
     <!-- ================================================================ -->
     <SidebarFrame>
-      <div class="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 py-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-5">
+      <div class="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 py-4 pb-16 md:pb-4 space-y-5">
+        <section class="rounded-lg border border-navy-700 bg-navy-850/80 p-3.5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-xs font-bold text-slate-100">Setup Perjalanan (Asal → Tujuan)</h2>
+            <button type="button" @click="tripSetupOpen = !tripSetupOpen" class="rounded p-1 text-slate-400 hover:bg-navy-700 hover:text-slate-100" :aria-expanded="tripSetupOpen" aria-label="Buka atau tutup setup perjalanan">
+              <svg viewBox="0 0 24 24" class="h-4 w-4 transition-transform" :class="tripSetupOpen ? 'rotate-180' : ''" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+          </div>
+
+          <div x-show="tripSetupOpen" x-cloak class="mt-3 space-y-3">
+            <div x-show="journeyGuideVisible" class="relative border-l-2 border-accent-cyan/70 pl-3 pr-7 text-[10px] leading-relaxed text-slate-400">
+              <button type="button" @click="dismissJourneyGuide()" class="absolute right-0 top-0 rounded p-1 text-slate-500 hover:text-slate-200" aria-label="Tutup panduan setup perjalanan">×</button>
+              <p class="font-semibold text-slate-300">Tiga langkah</p>
+              <p>1. Cari, tempel koordinat, atau pilih titik di peta.</p>
+              <p>2. Tetapkan asal dan tujuan.</p>
+              <p>3. Buat alternatif lalu edit nama/koordinat simpul bila perlu.</p>
+            </div>
+
+            <div class="space-y-3">
+              <template x-for="endpoint in [{key: 'origin', title: 'Titik Awal · V1'}, {key: 'destination', title: 'Titik Tujuan · Vn'}]" :key="endpoint.key">
+                <div class="relative" @click.outside="journeySuggestions[endpoint.key] = []">
+                  <label class="mb-1.5 block text-[10px] font-bold uppercase tracking-wider text-slate-500" x-text="endpoint.title"></label>
+                  <div class="flex gap-1.5">
+                    <input type="text" autocomplete="off" :value="endpoint.key === 'origin' ? tripOriginQuery : tripDestinationQuery" @input="onJourneyInput(endpoint.key, $event.target.value)" @change="persist()" @keydown.enter.prevent="journeySuggestions[endpoint.key].length && selectJourneyLocation(endpoint.key, journeySuggestions[endpoint.key][0])" :placeholder="endpoint.key === 'origin' ? 'Cari tempat atau lat, lng' : 'Cari tujuan atau lat, lng'" class="min-w-0 flex-1 rounded-md border border-navy-600 bg-navy-900 px-2.5 py-2 text-[11px] text-slate-100 outline-none placeholder:text-slate-600 focus:border-accent-cyan/60" />
+                    <button type="button" @click="setMapPickTarget(endpoint.key)" :class="mapPickTarget === endpoint.key ? 'border-accent-cyan bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="shrink-0 rounded-md border px-2 text-[10px]" :title="`Pilih ${endpoint.key === 'origin' ? 'titik awal' : 'titik tujuan'} di peta`" aria-label="Pilih di Peta">
+                      <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4.5 8-12a8 8 0 1 0-16 0c0 7.5 8 12 8 12Z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                    </button>
+                  </div>
+                  <p x-show="journeyLoading[endpoint.key]" class="mt-1 text-[10px] text-slate-500">Mencari lokasi…</p>
+                  <p x-show="journeyErrors[endpoint.key]" x-text="journeyErrors[endpoint.key]" class="mt-1 text-[10px] text-rose-300"></p>
+                  <p x-show="endpoint.key === 'origin' ? tripOrigin : tripDestination" class="mt-1 truncate text-[10px] text-accent-emerald" x-text="(endpoint.key === 'origin' ? tripOrigin?.name : tripDestination?.name) || ''"></p>
+                  <div x-show="journeySuggestions[endpoint.key].length" x-cloak class="absolute left-0 right-0 top-full z-50 mt-1 max-h-48 overflow-y-auto rounded-md border border-navy-600 bg-navy-900 shadow-panel">
+                    <template x-for="location in journeySuggestions[endpoint.key]" :key="location.id">
+                      <button type="button" @mousedown.prevent="selectJourneyLocation(endpoint.key, location)" class="block w-full border-b border-navy-700 px-3 py-2 text-left last:border-0 hover:bg-navy-800">
+                        <span class="block truncate text-[11px] font-semibold text-slate-100" x-text="location.label"></span>
+                        <span x-show="location.detail" class="block truncate text-[10px] text-slate-500" x-text="location.detail"></span>
+                      </button>
+                    </template>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <p x-show="mapPickTarget" class="text-[10px] text-accent-cyan">Klik satu kali pada peta untuk mengisi titik yang dipilih.</p>
+            <button type="button" @click="generateFiveRoutes()" :disabled="!tripOrigin || !tripDestination || generatingRoutes" class="flex w-full items-center justify-center gap-2 rounded-md border border-accent-cyan/40 bg-accent-cyan/10 px-3 py-2.5 text-xs font-bold text-accent-cyan transition-colors hover:bg-accent-cyan/20 disabled:cursor-not-allowed disabled:opacity-40">
+              <svg x-show="!generatingRoutes" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><path d="m13 2-3 8h7L9 22l2-9H5l8-11Z" stroke-linejoin="round"/></svg>
+              <span x-text="generatingRoutes ? 'Mencari alternatif OSRM…' : 'Buat 5 Rute Otomatis'"></span>
+            </button>
+          </div>
+        </section>
+
         <!-- Location search -->
         <section
           class="relative z-30"
@@ -344,6 +394,28 @@ import MapStatus from "../components/MapStatus.astro";
             <span class="w-8 shrink-0 text-right font-mono text-slate-300" x-text="`${vertexSize}px`"></span>
           </label>
 
+          <div class="mb-3 border-t border-navy-700 pt-3">
+            <h3 class="mb-2 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Pengaturan Tampilan Peta
+            </h3>
+            <div class="mb-3 grid grid-cols-4 gap-1" role="group" aria-label="Mode label sisi">
+              <button type="button" @click="setEdgeLabelMode('street')" :aria-pressed="edgeLabelMode === 'street'" :class="edgeLabelMode === 'street' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Jalan</button>
+              <button type="button" @click="setEdgeLabelMode('weight')" :aria-pressed="edgeLabelMode === 'weight'" :class="edgeLabelMode === 'weight' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Bobot</button>
+              <button type="button" @click="setEdgeLabelMode('both')" :aria-pressed="edgeLabelMode === 'both'" :class="edgeLabelMode === 'both' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Gabungan</button>
+              <button type="button" @click="setEdgeLabelMode('hidden')" :aria-pressed="edgeLabelMode === 'hidden'" :class="edgeLabelMode === 'hidden' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Sembunyi</button>
+            </div>
+            <label class="mb-2 flex items-center gap-3 text-[11px] text-slate-400">
+              <span class="shrink-0">Font nama simpul</span>
+              <input type="range" min="7" max="13" step="1" :value="vertexLabelSize" @input="setVertexLabelSize($event.target.value)" class="min-w-0 flex-1 accent-cyan-400" aria-label="Ukuran font nama simpul" />
+              <span class="w-8 shrink-0 text-right font-mono text-slate-300" x-text="`${vertexLabelSize}px`"></span>
+            </label>
+            <label class="flex items-center gap-3 text-[11px] text-slate-400">
+              <span class="shrink-0">Font label sisi</span>
+              <input type="range" min="7" max="13" step="0.5" :value="edgeLabelSize" @input="setEdgeLabelSize($event.target.value)" class="min-w-0 flex-1 accent-cyan-400" aria-label="Ukuran font label sisi" />
+              <span class="w-8 shrink-0 text-right font-mono text-slate-300" x-text="`${edgeLabelSize}px`"></span>
+            </label>
+          </div>
+
           <label class="mb-3 flex items-center gap-2 text-[11px] text-slate-400">
             <input
               type="checkbox"
@@ -427,11 +499,17 @@ import MapStatus from "../components/MapStatus.astro";
                     </svg>
                   </button>
                 </div>
-                <div class="mt-1 flex items-center justify-between pl-7">
-                  <span
-                    class="font-mono text-[10px] text-slate-500"
-                    x-text="`${vertex.lat.toFixed(5)}, ${vertex.lng.toFixed(5)}`"
-                  ></span>
+                <div class="mt-1 flex items-center gap-2 pl-7">
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    :value="coordinateDrafts[vertex.id] || [vertex.lat.toFixed(5), vertex.lng.toFixed(5)].join(', ')"
+                    @input="setVertexCoordinateDraft(vertex.id, $event.target.value)"
+                    @keydown.enter.prevent="commitVertexCoordinates(activeRoute.id, vertex.id, $event.target.value)"
+                    @change="commitVertexCoordinates(activeRoute.id, vertex.id, $event.target.value)"
+                    :aria-label="`Koordinat simpul V${index + 1}`"
+                    class="min-w-0 flex-1 rounded border border-navy-700 bg-navy-900/70 px-1.5 py-1 font-mono text-[10px] text-slate-400 outline-none focus:border-accent-cyan/50 focus:text-slate-200"
+                  />
                   <button
                     type="button"
                     @click="insertVertexAfter(activeRoute.id, vertex.id, vertex.lat, vertex.lng)"
@@ -450,6 +528,7 @@ import MapStatus from "../components/MapStatus.astro";
                     sisip
                   </button>
                 </div>
+                <p x-show="coordinateErrors[vertex.id]" x-text="coordinateErrors[vertex.id]" class="mt-1 pl-7 text-[10px] text-rose-300"></p>
 
                 <!-- edge to next vertex -->
                 <div
@@ -468,6 +547,11 @@ import MapStatus from "../components/MapStatus.astro";
                     x-text="activeRoute.edges[index] ? activeRoute.edges[index].distanceKm.toFixed(2) + ' km' : ''"
                   ></span>
                   <span
+                    x-show="activeRoute.edges[index] && activeRoute.edges[index].streetName"
+                    class="min-w-0 truncate text-[10px] text-slate-400"
+                    x-text="activeRoute.edges[index]?.streetName || 'Jalan Penghubung'"
+                  ></span>
+                  <span
                     x-show="activeRoute.edges[index] && activeRoute.edges[index].fallback"
                     x-cloak
                     class="text-[9px] uppercase tracking-wide text-amber-400/80"
@@ -475,6 +559,15 @@ import MapStatus from "../components/MapStatus.astro";
                   >
                     fallback lurus
                   </span>
+                  <button
+                    type="button"
+                    @click.stop="splitEdgeAtStreetChanges(activeRoute.id, index)"
+                    :disabled="activeRoute.loading || activeRoute.edges[index]?.fallback"
+                    class="ml-auto shrink-0 rounded px-1.5 py-1 text-[9px] font-semibold text-slate-500 hover:bg-navy-700 hover:text-accent-cyan disabled:cursor-not-allowed disabled:opacity-40"
+                    title="Sisipkan simpul pada pergantian jalan utama di sisi ini"
+                  >
+                    Pecah sisi
+                  </button>
                 </div>
               </div>
             </template>

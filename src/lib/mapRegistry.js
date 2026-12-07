@@ -20,12 +20,14 @@
 // ---------------------------------------------------------------------------
 
 import L from 'leaflet';
+import { toPng } from 'html-to-image';
 
 /** @type {{
  *   map: import('leaflet').Map | null,
  *   tileDark: import('leaflet').TileLayer | null,
  *   tileLight: import('leaflet').TileLayer | null,
  *   markerLayers: Record<string, import('leaflet').LayerGroup>,
+ *   vertexLabelLayers: Record<string, import('leaflet').LayerGroup>,
  *   polylineLayers: Record<string, import('leaflet').LayerGroup>,
  *   edgeLabelLayers: Record<string, import('leaflet').LayerGroup>,
  *   markerIndex: Record<string, import('leaflet').Marker>,
@@ -38,6 +40,7 @@ export const registry = {
   tileLight: null,
   // one LayerGroup per route id, each holding that route's vertex markers
   markerLayers: {},
+  vertexLabelLayers: {},
   // one LayerGroup per route id, each holding that route's polyline segments
   polylineLayers: {},
   // one LayerGroup per route id, each holding that route's edge distance labels
@@ -75,10 +78,12 @@ export function initMap(elementId, center, zoom, mapStyle, onMapClick) {
     attribution: TILE_ATTRIBUTION,
     maxZoom: 20,
     subdomains: 'abcd',
+    crossOrigin: true,
   });
   registry.tileLight = L.tileLayer(TILE_LIGHT_URL, {
     attribution: TILE_ATTRIBUTION,
     maxZoom: 20,
+    crossOrigin: true,
     subdomains: 'abcd',
   });
 
@@ -132,12 +137,15 @@ function ensureRouteLayers(routeId) {
   if (!registry.edgeLabelLayers[routeId]) {
     registry.edgeLabelLayers[routeId] = L.layerGroup();
   }
+  if (!registry.vertexLabelLayers[routeId]) {
+    registry.vertexLabelLayers[routeId] = L.layerGroup();
+  }
 }
 
 /** Remove every layer belonging to a route from both the map and the registry. */
 export function destroyRouteLayers(routeId) {
   const { map } = registry;
-  [registry.markerLayers, registry.polylineLayers, registry.edgeLabelLayers].forEach((bucket) => {
+  [registry.markerLayers, registry.vertexLabelLayers, registry.polylineLayers, registry.edgeLabelLayers].forEach((bucket) => {
     const layer = bucket[routeId];
     if (layer) {
       if (map && map.hasLayer(layer)) map.removeLayer(layer);
@@ -197,6 +205,26 @@ function edgeLabelOffset(map, latlngs, middleIndex, distance, side) {
   return [(-dy / length) * distance * side, (dx / length) * distance * side];
 }
 
+function labelPosition(map, lat, lng, offset) {
+  const point = map.latLngToLayerPoint([lat, lng]);
+  return map.layerPointToLatLng([point.x + offset[0], point.y + offset[1]]);
+}
+
+function labelIcon(content, className, fontSize, color, angle = 0) {
+  const element = document.createElement('span');
+  element.className = className;
+  element.textContent = content;
+  element.style.fontSize = `${fontSize}px`;
+  element.style.setProperty('--edge-color', color);
+  element.style.transform = `translate(-50%, -50%) rotate(${angle}deg)`;
+  return L.divIcon({
+    className: 'gr-map-label-anchor',
+    html: element,
+    iconSize: [1, 1],
+    iconAnchor: [0, 0],
+  });
+}
+
 /**
  * Full redraw of a single route's markers + polyline segments + edge labels.
  * `route` is a PLAIN object (already unwrapped from Alpine's proxy by the
@@ -208,7 +236,7 @@ function edgeLabelOffset(map, latlngs, middleIndex, distance, side) {
  * @param {(routeId: string, vertexId: string, lat: number, lng: number) => void} onDragEnd
  * @param {(routeId: string, vertexId: string) => void} onMarkerClick
  */
-export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vertexSize = 32, showVertexNames = true) {
+export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vertexSize = 32, showVertexNames = true, edgeLabelMode = 'both', vertexLabelSize = 8, edgeLabelSize = 8.5, onVertexLabelDragEnd = () => {}, onEdgeLabelDragEnd = () => {}) {
   const { map } = registry;
   if (!map) return;
 
@@ -216,6 +244,7 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
   ensureRouteLayers(route.id);
 
   const markerLayer = registry.markerLayers[route.id];
+  const vertexLabelLayer = registry.vertexLabelLayers[route.id];
   const polylineLayer = registry.polylineLayers[route.id];
   const edgeLabelLayer = registry.edgeLabelLayers[route.id];
 
@@ -226,18 +255,6 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
       icon: vertexDivIcon(route.color, label, isActiveRoute, vertexSize),
       title: vertex.name || label,
     });
-    if (showVertexNames) {
-      const tooltipContent = document.createElement('span');
-      tooltipContent.textContent = vertex.name || label;
-      marker.bindTooltip(tooltipContent, {
-        permanent: true,
-        direction: 'center',
-        offset: vertexLabelOffset(map, route.vertices, index, vertexSize),
-        className: 'gr-vertex-name-label',
-        opacity: 1,
-      });
-    }
-
     marker.on('dragend', (e) => {
       const pos = e.target.getLatLng();
       onDragEnd(route.id, vertex.id, pos.lat, pos.lng);
@@ -247,6 +264,25 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
     const markerId = `${route.id}::${vertex.id}`;
     registry.markerIndex[markerId] = marker;
     marker.addTo(markerLayer);
+
+    if (showVertexNames) {
+      const offset = vertexLabelOffset(map, route.vertices, index, vertexSize);
+      const position = Number.isFinite(vertex.labelLat) && Number.isFinite(vertex.labelLng)
+        ? L.latLng(vertex.labelLat, vertex.labelLng)
+        : labelPosition(map, vertex.lat, vertex.lng, offset);
+      const labelMarker = L.marker(position, {
+        icon: labelIcon(vertex.name || label, 'gr-vertex-name-label', vertexLabelSize, route.color),
+        draggable: true,
+        keyboard: false,
+        riseOnHover: true,
+        zIndexOffset: 1000,
+      });
+      labelMarker.on('dragend', (e) => {
+        const pos = e.target.getLatLng();
+        onVertexLabelDragEnd(route.id, vertex.id, pos.lat, pos.lng);
+      });
+      labelMarker.addTo(vertexLabelLayer);
+    }
   });
 
   (route.edges || []).forEach((edge, index) => {
@@ -269,27 +305,43 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
     polyline.addTo(polylineLayer);
 
     const midIndex = Math.floor(latlngs.length / 2);
-    const distanceLabel = `e${index + 1}: ${edge.distanceKm.toFixed(2)} km${edge.fallback ? ' *' : ''}`;
-    const edgeLabelMarker = L.marker(latlngs[midIndex], {
-      icon: L.divIcon({
-        className: 'gr-edge-label-anchor',
-        html: '',
-        iconSize: [1, 1],
-        iconAnchor: [0.5, 0.5],
-      }),
-      interactive: false,
-      keyboard: false,
-    });
-    const edgeLabelContent = document.createElement('span');
-    edgeLabelContent.textContent = distanceLabel;
-    edgeLabelMarker.bindTooltip(edgeLabelContent, {
-      permanent: true,
-      direction: 'center',
-      offset: edgeLabelOffset(map, latlngs, midIndex, 26, index % 2 === 0 ? 1 : -1),
-      className: 'gr-edge-label',
-      opacity: 1,
-    });
-    edgeLabelMarker.addTo(edgeLabelLayer);
+    const startPoint = map.latLngToLayerPoint(latlngs[Math.max(0, midIndex - 1)]);
+    const endPoint = map.latLngToLayerPoint(latlngs[Math.min(latlngs.length - 1, midIndex + 1)]);
+    const dx = endPoint.x - startPoint.x;
+    const dy = endPoint.y - startPoint.y;
+    let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+    if (angle > 90) angle -= 180;
+    if (angle < -90) angle += 180;
+    if (edgeLabelMode !== 'hidden') {
+      const streetName = (edge.streetName || 'Jalan Penghubung').replace(/^Jalan\b/i, 'Jl.');
+      const distance = `${edge.distanceKm.toFixed(2)} km`;
+      const labelText = edgeLabelMode === 'street'
+        ? `e${index + 1} · ${streetName}`
+        : edgeLabelMode === 'weight'
+          ? `e${index + 1}: ${distance}`
+          : `e${index + 1}: ${distance} · ${streetName}`;
+      const defaultPosition = labelPosition(
+        map,
+        latlngs[midIndex][0],
+        latlngs[midIndex][1],
+        edgeLabelOffset(map, latlngs, midIndex, 18, index % 2 === 0 ? 1 : -1)
+      );
+      const position = Number.isFinite(edge.labelLat) && Number.isFinite(edge.labelLng)
+        ? L.latLng(edge.labelLat, edge.labelLng)
+        : defaultPosition;
+      const edgeLabelMarker = L.marker(position, {
+        icon: labelIcon(labelText, 'gr-edge-label', edgeLabelSize, route.color, angle),
+        draggable: true,
+        keyboard: false,
+        riseOnHover: true,
+        zIndexOffset: 1000,
+      });
+      edgeLabelMarker.on('dragend', (e) => {
+        const pos = e.target.getLatLng();
+        onEdgeLabelDragEnd(route.id, index, pos.lat, pos.lng);
+      });
+      edgeLabelMarker.addTo(edgeLabelLayer);
+    }
   });
 
   if (isActiveRoute || true) {
@@ -303,7 +355,7 @@ export function showRoute(routeId) {
   ensureRouteLayers(routeId);
   const { map } = registry;
   if (!map) return;
-  [registry.markerLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
+  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
     (layer) => {
       if (layer && !map.hasLayer(layer)) layer.addTo(map);
     }
@@ -314,7 +366,7 @@ export function showRoute(routeId) {
 export function hideRoute(routeId) {
   const { map } = registry;
   if (!map) return;
-  [registry.markerLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
+  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
     (layer) => {
       if (layer && map.hasLayer(layer)) map.removeLayer(layer);
     }
@@ -334,6 +386,60 @@ export function fitToAllRoutes(routes) {
   if (!map || !allVertices.length) return;
   const bounds = L.latLngBounds(allVertices.map((v) => [v.lat, v.lng]));
   map.fitBounds(bounds, { padding: [64, 64], maxZoom: 16 });
+}
+
+function waitForMapTiles(tileLayer) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      tileLayer?.off('load', finish);
+      clearTimeout(timeoutId);
+      resolve();
+    };
+    const timeoutId = setTimeout(finish, 12000);
+    if (tileLayer?._loading) {
+      tileLayer.once('load', finish);
+      return;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+  });
+}
+
+/** Export the current map at A4 portrait dimensions and restore its view. */
+export async function exportMapPng(route) {
+  const { map, tileDark, tileLight } = registry;
+  const container = document.getElementById('gr-map');
+  if (!map || !container) throw new Error('Peta belum siap untuk diekspor.');
+
+  const originalStyle = container.getAttribute('style');
+  const originalCenter = map.getCenter();
+  const originalZoom = map.getZoom();
+  const tileLayer = map.hasLayer(tileLight) ? tileLight : tileDark;
+
+  try {
+    Object.assign(container.style, {
+      position: 'relative',
+      inset: 'auto',
+      width: '900px',
+      height: '1273px',
+      flex: 'none',
+    });
+    map.invalidateSize({ animate: false });
+    if (route?.vertices?.length) fitToRoute(route);
+    await waitForMapTiles(tileLayer);
+    return await toPng(container, {
+      pixelRatio: 2.5,
+      cacheBust: true,
+      backgroundColor: '#ffffff',
+    });
+  } finally {
+    if (originalStyle === null) container.removeAttribute('style');
+    else container.setAttribute('style', originalStyle);
+    map.setView(originalCenter, originalZoom, { animate: false });
+    map.invalidateSize({ animate: false });
+  }
 }
 
 export function nextRequestVersion(routeId) {

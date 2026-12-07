@@ -19,10 +19,16 @@ import {
   destroyRouteLayers,
   fitToRoute,
   fitToAllRoutes,
+  exportMapPng,
   nextRequestVersion,
   isCurrentRequest,
 } from './mapRegistry.js';
-import { fetchOsrmEdge, haversineDistanceKm } from './geo.js';
+import {
+  fetchOsrmEdge,
+  fetchOsrmRouteCandidates,
+  haversineDistanceKm,
+  strategicRouteGraph,
+} from './geo.js';
 import {
   pathSequence,
   weightSumFormula,
@@ -97,6 +103,7 @@ function clearCurrentOriginCookies() {
 export function graphApp() {
   let locationSearchController = null;
   let locationSearchTimer = null;
+  const journeySearchControllers = {};
 
   return {
     // ---------------------------------------------------------------- state
@@ -106,6 +113,10 @@ export function graphApp() {
     mapStyle: 'dark', // 'dark' | 'light'
     vertexSize: 32,
     showVertexNames: true,
+    edgeLabelMode: 'both',
+    vertexLabelSize: 8,
+    edgeLabelSize: 8.5,
+    mapExporting: false,
     cleanMode: false,
     mobileViewport: false,
     sidebarOpen: true,
@@ -121,6 +132,20 @@ export function graphApp() {
     locationSuggestionsOpen: false,
     highlightedLocationIndex: 0,
     locationRequestId: 0,
+    tripSetupOpen: true,
+    journeyGuideVisible: true,
+    tripOriginQuery: '',
+    tripDestinationQuery: '',
+    tripOrigin: null,
+    tripDestination: null,
+    journeySuggestions: { origin: [], destination: [] },
+    journeyLoading: { origin: false, destination: false },
+    journeyErrors: { origin: '', destination: '' },
+    journeyRequestIds: { origin: 0, destination: 0 },
+    mapPickTarget: null,
+    generatingRoutes: false,
+    coordinateDrafts: {},
+    coordinateErrors: {},
     draggedVertexId: null,
     vertexDropTargetId: null,
     draggedRouteId: null,
@@ -197,6 +222,14 @@ export function graphApp() {
           this.mapStyle = parsed.mapStyle || 'dark';
           this.vertexSize = Math.min(32, Math.max(12, Number(parsed.vertexSize) || 32));
           this.showVertexNames = parsed.showVertexNames !== false;
+          this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode) ? parsed.edgeLabelMode : 'both';
+          this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize) || 8));
+          this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize) || 8.5));
+          this.tripOrigin = parsed.tripOrigin || null;
+          this.tripDestination = parsed.tripDestination || null;
+          this.tripOriginQuery = this.tripOrigin?.query || '';
+          this.tripDestinationQuery = this.tripDestination?.query || '';
+          this.journeyGuideVisible = parsed.journeyGuideDismissed !== true;
         }
       } catch (err) {
         console.warn('GraphRoute Studio: gagal memuat data tersimpan.', err);
@@ -212,6 +245,12 @@ export function graphApp() {
           mapStyle: this.mapStyle,
           vertexSize: this.vertexSize,
           showVertexNames: this.showVertexNames,
+          edgeLabelMode: this.edgeLabelMode,
+          vertexLabelSize: this.vertexLabelSize,
+          edgeLabelSize: this.edgeLabelSize,
+          tripOrigin: this.tripOrigin,
+          tripDestination: this.tripDestination,
+          journeyGuideDismissed: !this.journeyGuideVisible,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch (err) {
@@ -331,6 +370,142 @@ export function graphApp() {
       }
     },
 
+    onJourneyInput(target, value) {
+      const queryKey = target === 'origin' ? 'tripOriginQuery' : 'tripDestinationQuery';
+      this[queryKey] = value;
+      this[target === 'origin' ? 'tripOrigin' : 'tripDestination'] = null;
+      this.journeyErrors[target] = '';
+      this.journeySuggestions[target] = [];
+      this.journeyRequestIds[target] += 1;
+      const requestId = this.journeyRequestIds[target];
+
+      if (journeySearchControllers[target]) {
+        journeySearchControllers[target].abort();
+        delete journeySearchControllers[target];
+      }
+
+      const coordinates = parseCoordinatePair(value);
+      if (coordinates) {
+        this[target === 'origin' ? 'tripOrigin' : 'tripDestination'] = {
+          ...coordinates,
+          name: `Koordinat ${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`,
+          query: value.trim(),
+        };
+        return;
+      }
+
+      if (value.trim().length < 3) return;
+      this.journeyLoading[target] = true;
+      const controller = new AbortController();
+      journeySearchControllers[target] = controller;
+      fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(value.trim())}&limit=6`, {
+        signal: controller.signal,
+        cache: 'no-store',
+      })
+        .then((response) => {
+          if (!response.ok) throw new Error(`Photon HTTP ${response.status}`);
+          return response.json();
+        })
+        .then((data) => {
+          if (requestId !== this.journeyRequestIds[target]) return;
+          this.journeySuggestions[target] = (data.features || []).map((feature) => {
+            const [lng, lat] = feature.geometry.coordinates;
+            const properties = feature.properties || {};
+            const name = properties.name || properties.street || properties.city || value.trim();
+            const city = properties.city || properties.district;
+            return {
+              id: `${properties.osm_type || 'place'}-${properties.osm_id || `${lat}-${lng}`}`,
+              name,
+              label: [properties.name, city, properties.state].filter(Boolean).join(', ') || name,
+              detail: [properties.street, city].filter((part, index, parts) => part && parts.indexOf(part) === index && part !== name).join(' · '),
+              lat,
+              lng,
+            };
+          });
+        })
+        .catch((error) => {
+          if (error.name !== 'AbortError' && requestId === this.journeyRequestIds[target]) {
+            this.journeyErrors[target] = 'Pencarian lokasi gagal. Coba koordinat atau kata kunci lain.';
+          }
+        })
+        .finally(() => {
+          if (requestId === this.journeyRequestIds[target]) this.journeyLoading[target] = false;
+          if (journeySearchControllers[target] === controller) delete journeySearchControllers[target];
+        });
+    },
+
+    selectJourneyLocation(target, location) {
+      const queryKey = target === 'origin' ? 'tripOriginQuery' : 'tripDestinationQuery';
+      this[queryKey] = location.label || location.name;
+      this[target === 'origin' ? 'tripOrigin' : 'tripDestination'] = {
+        lat: location.lat,
+        lng: location.lng,
+        name: location.name,
+        query: this[queryKey],
+      };
+      this.journeySuggestions[target] = [];
+      this.journeyErrors[target] = '';
+      this.persist();
+    },
+
+    setMapPickTarget(target) {
+      this.mapPickTarget = this.mapPickTarget === target ? null : target;
+      if (this.mapPickTarget) {
+        if (this.mobileViewport) this.sidebarOpen = false;
+        this.showToast(`Klik peta untuk memilih titik ${this.mapPickTarget === 'origin' ? 'awal' : 'tujuan'}`);
+      }
+    },
+
+    dismissJourneyGuide() {
+      this.journeyGuideVisible = false;
+      this.persist();
+    },
+
+    async generateFiveRoutes() {
+      if (!this.tripOrigin || !this.tripDestination) return;
+      if (this.routes.some((route) => route.vertices.length) && !window.confirm('Rute yang sudah tersimpan akan diganti. Lanjutkan membuat 5 alternatif?')) return;
+
+      this.generatingRoutes = true;
+      try {
+        const candidates = await fetchOsrmRouteCandidates(this.tripOrigin, this.tripDestination);
+        if (!candidates.length) throw new Error('OSRM tidak menemukan rute untuk pasangan lokasi ini.');
+
+        this.routes.forEach((route) => destroyRouteLayers(route.id));
+        const generated = candidates.map((candidate, index) => {
+          const route = blankRoute(index + 1);
+          const graph = strategicRouteGraph(
+            candidate,
+            { lat: this.tripOrigin.lat, lng: this.tripOrigin.lng, name: this.tripOrigin.name || 'Titik Awal' },
+            { lat: this.tripDestination.lat, lng: this.tripDestination.lng, name: this.tripDestination.name || 'Titik Tujuan' },
+            () => uid('v')
+          );
+          return {
+            ...route,
+            name: `Rute Otomatis ${index + 1}`,
+            vertices: graph.vertices,
+            edges: graph.edges,
+          };
+        });
+        while (generated.length < 5) generated.push(blankRoute(generated.length + 1));
+        this.routes = generated;
+        this.activeRouteId = this.routes[0].id;
+        this.filterMode = 'single';
+        this.mapPickTarget = null;
+        this.coordinateDrafts = {};
+        this.coordinateErrors = {};
+        this.renderActiveLayers();
+        this.persist();
+        fitToRoute(structuredCloneRoute(this.routes[0]));
+        this.showToast(candidates.length === 5
+          ? 'Lima rute unik berhasil dibuat dan diurutkan'
+          : `${candidates.length} rute unik ditemukan; sisanya tersedia sebagai rute kosong`);
+      } catch (error) {
+        this.showToast(error.message || 'Gagal membuat rute otomatis. Coba lagi.');
+      } finally {
+        this.generatingRoutes = false;
+      }
+    },
+
     moveLocationHighlight(direction) {
       if (!this.locationSuggestions.length) return;
       const count = this.locationSuggestions.length;
@@ -368,7 +543,12 @@ export function graphApp() {
           (routeId, vertexId, lat, lng) => this.onVertexDragEnd(routeId, vertexId, lat, lng),
           (routeId, vertexId) => this.onVertexMarkerClick(routeId, vertexId),
           this.vertexSize,
-          this.showVertexNames
+          this.showVertexNames,
+          this.edgeLabelMode,
+          this.vertexLabelSize,
+          this.edgeLabelSize,
+          (routeId, vertexId, lat, lng) => this.onVertexLabelDragEnd(routeId, vertexId, lat, lng),
+          (routeId, edgeIndex, lat, lng) => this.onEdgeLabelDragEnd(routeId, edgeIndex, lat, lng)
         );
         showRoute(r.id);
       });
@@ -402,6 +582,25 @@ export function graphApp() {
       this.persist();
     },
 
+    setEdgeLabelMode(mode) {
+      if (!['street', 'weight', 'both', 'hidden'].includes(mode)) return;
+      this.edgeLabelMode = mode;
+      this.renderActiveLayers();
+      this.persist();
+    },
+
+    setVertexLabelSize(size) {
+      this.vertexLabelSize = Math.min(13, Math.max(7, Number(size) || 8));
+      this.renderActiveLayers();
+      this.persist();
+    },
+
+    setEdgeLabelSize(size) {
+      this.edgeLabelSize = Math.min(13, Math.max(7, Number(size) || 8.5));
+      this.renderActiveLayers();
+      this.persist();
+    },
+
     // --------------------------------------------------------- route CRUD
     addRoute() {
       const nextIndex = this.routes.length + 1;
@@ -429,6 +628,16 @@ export function graphApp() {
       this.activeRouteId = this.routes[0].id;
       this.filterMode = 'single';
       this.mapStyle = 'dark';
+      this.showVertexNames = true;
+      this.edgeLabelMode = 'both';
+      this.vertexLabelSize = 8;
+      this.edgeLabelSize = 8.5;
+      this.tripOrigin = null;
+      this.tripDestination = null;
+      this.tripOriginQuery = '';
+      this.tripDestinationQuery = '';
+      this.journeyGuideVisible = true;
+      this.mapPickTarget = null;
       this.cleanMode = false;
       this.notationView = 'markdown';
       this.locationQuery = '';
@@ -512,6 +721,21 @@ export function graphApp() {
 
     // -------------------------------------------------------- vertex CRUD
     handleMapClick(lat, lng) {
+      if (this.mapPickTarget) {
+        const target = this.mapPickTarget;
+        const query = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+        this[target === 'origin' ? 'tripOriginQuery' : 'tripDestinationQuery'] = query;
+        this[target === 'origin' ? 'tripOrigin' : 'tripDestination'] = {
+          lat,
+          lng,
+          name: target === 'origin' ? 'Titik Awal' : 'Titik Tujuan',
+          query,
+        };
+        this.mapPickTarget = null;
+        this.persist();
+        this.showToast(`${target === 'origin' ? 'Titik awal' : 'Titik tujuan'} dipilih`);
+        return;
+      }
       if (!this.activeRoute) return;
       this.addVertex(this.activeRoute.id, lat, lng);
     },
@@ -634,13 +858,58 @@ export function graphApp() {
       this.persist();
     },
 
+    setVertexCoordinateDraft(vertexId, value) {
+      this.coordinateDrafts[vertexId] = value;
+      this.coordinateErrors[vertexId] = '';
+    },
+
+    commitVertexCoordinates(routeId, vertexId, value) {
+      const coordinates = parseCoordinatePair(value);
+      const route = this.routes.find((item) => item.id === routeId);
+      const vertex = route && route.vertices.find((item) => item.id === vertexId);
+      if (!vertex) return false;
+      if (!coordinates) {
+        this.coordinateErrors[vertexId] = 'Format koordinat tidak valid (lat, lng).';
+        return false;
+      }
+      this.coordinateErrors[vertexId] = '';
+      this.coordinateDrafts[vertexId] = `${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`;
+      if (vertex.lat === coordinates.lat && vertex.lng === coordinates.lng) return true;
+      vertex.lat = coordinates.lat;
+      vertex.lng = coordinates.lng;
+      vertex.labelLat = undefined;
+      vertex.labelLng = undefined;
+      vertex.autoGenerated = false;
+      this.recomputeAndRender(routeId);
+      return true;
+    },
+
     onVertexDragEnd(routeId, vertexId, lat, lng) {
       const route = this.routes.find((r) => r.id === routeId);
       const vertex = route && route.vertices.find((v) => v.id === vertexId);
       if (!vertex) return;
       vertex.lat = lat;
       vertex.lng = lng;
+      vertex.autoGenerated = false;
       this.recomputeAndRender(routeId);
+    },
+
+    onVertexLabelDragEnd(routeId, vertexId, lat, lng) {
+      const route = this.routes.find((r) => r.id === routeId);
+      const vertex = route && route.vertices.find((v) => v.id === vertexId);
+      if (!vertex) return;
+      vertex.labelLat = lat;
+      vertex.labelLng = lng;
+      this.persist();
+    },
+
+    onEdgeLabelDragEnd(routeId, edgeIndex, lat, lng) {
+      const route = this.routes.find((r) => r.id === routeId);
+      const edge = route && route.edges[edgeIndex];
+      if (!edge) return;
+      edge.labelLat = lat;
+      edge.labelLng = lng;
+      this.persist();
     },
 
     onVertexMarkerClick(routeId, vertexId) {
@@ -661,7 +930,46 @@ export function graphApp() {
     },
 
     async recomputeImportedRoutes() {
-      await Promise.all(this.routes.map((route) => this.recomputeAndRender(route.id)));
+      this.renderActiveLayers();
+      const routesNeedingEdges = this.routes.filter((route) =>
+        route.vertices.length > 1 && (
+          route.edges.length !== route.vertices.length - 1 ||
+          route.edges.some((edge) => !edge.streetName)
+        )
+      );
+      await Promise.all(routesNeedingEdges.map((route) => this.recomputeAndRender(route.id)));
+    },
+
+    async splitEdgeAtStreetChanges(routeId, edgeIndex) {
+      const route = this.routes.find((item) => item.id === routeId);
+      const from = route?.vertices[edgeIndex];
+      const to = route?.vertices[edgeIndex + 1];
+      if (!route || !from || !to) return;
+      const result = await fetchOsrmEdge(from.lat, from.lng, to.lat, to.lng);
+      if (result.fallback || !result.steps?.length) {
+        this.showToast('Simpang sisi ini belum dapat dihitung dari OSRM.');
+        return;
+      }
+      const graph = strategicRouteGraph(
+        { distanceKm: result.distanceKm, geometry: result.geometry, steps: result.steps, fallback: false },
+        { ...from },
+        { ...to },
+        () => uid('v')
+      );
+      if (graph.vertices.length <= 2) {
+        this.showToast('Tidak ditemukan pergantian jalan utama pada sisi ini.');
+        return;
+      }
+      const previousEdge = route.edges[edgeIndex];
+      if (Number.isFinite(previousEdge?.labelLat) && Number.isFinite(previousEdge?.labelLng)) {
+        graph.edges[0].labelLat = previousEdge.labelLat;
+        graph.edges[0].labelLng = previousEdge.labelLng;
+      }
+      route.vertices.splice(edgeIndex + 1, 0, ...graph.vertices.slice(1, -1));
+      route.edges.splice(edgeIndex, 1, ...graph.edges);
+      this.renderActiveLayers();
+      this.persist();
+      this.showToast(`${graph.vertices.length - 2} simpul persimpangan ditambahkan`);
     },
 
     async recomputeEdges(routeId) {
@@ -677,16 +985,36 @@ export function graphApp() {
       const version = nextRequestVersion(routeId);
       route.loading = true;
 
+      const baseVertices = route.vertices.filter((vertex) => !vertex.autoGenerated || vertex.routeWaypoint);
+      const previousAutoVertices = new Map(
+        route.vertices.filter((vertex) => vertex.autoGenerated).map((vertex) => [vertex.id, vertex])
+      );
+      const savedLabelPositions = new Map();
+      route.edges.forEach((edge, index) => {
+        const fromId = edge.sourceFromVertexId || baseVertices[Math.min(index, baseVertices.length - 2)]?.id;
+        const toId = edge.sourceToVertexId || baseVertices[Math.min(index + 1, baseVertices.length - 1)]?.id;
+        const key = `${fromId}::${toId}::${edge.stepIndex || 0}`;
+        if (Number.isFinite(edge.labelLat) && Number.isFinite(edge.labelLng)) {
+          savedLabelPositions.set(key, { labelLat: edge.labelLat, labelLng: edge.labelLng });
+        }
+      });
+
       const pairs = [];
-      for (let i = 0; i < route.vertices.length - 1; i++) {
-        pairs.push([route.vertices[i], route.vertices[i + 1]]);
+      for (let i = 0; i < baseVertices.length - 1; i++) {
+        pairs.push([baseVertices[i], baseVertices[i + 1]]);
       }
 
       // Seed immediately with Haversine so the UI never shows stale numbers.
+      route.vertices = baseVertices;
       route.edges = pairs.map(([a, b]) => ({
         distanceKm: haversineDistanceKm(a.lat, a.lng, b.lat, b.lng),
+        streetName: 'Jalan Penghubung',
         geometry: [[a.lat, a.lng], [b.lat, b.lng]],
         fallback: true,
+        sourceFromVertexId: a.id,
+        sourceToVertexId: b.id,
+        stepIndex: 0,
+        ...savedLabelPositions.get(`${a.id}::${b.id}::0`),
       }));
 
       const results = await Promise.all(
@@ -695,7 +1023,45 @@ export function graphApp() {
 
       if (!isCurrentRequest(routeId, version)) return; // a newer edit superseded this fetch
 
-      route.edges = results;
+      const expandedVertices = baseVertices.length ? [baseVertices[0]] : [];
+      const expandedEdges = [];
+      results.forEach((result, pairIndex) => {
+        const [from, to] = pairs[pairIndex];
+        const graph = strategicRouteGraph(
+          result,
+          { ...from },
+          { ...to },
+          () => uid('v')
+        );
+        const intermediateVertices = graph.vertices.slice(1, -1).map((vertex, index) => {
+          const vertexId = `auto-${from.id}-${to.id}-${index}`;
+          const oldVertex = previousAutoVertices.get(vertexId);
+          return {
+            ...vertex,
+            id: vertexId,
+            name: oldVertex?.name || vertex.name,
+            autoGenerated: true,
+            routeWaypoint: false,
+            ...(Number.isFinite(oldVertex?.labelLat) ? { labelLat: oldVertex.labelLat } : {}),
+            ...(Number.isFinite(oldVertex?.labelLng) ? { labelLng: oldVertex.labelLng } : {}),
+          };
+        });
+        graph.edges.forEach((edge, edgeIndex) => {
+          const edgeKey = `${from.id}::${to.id}::${edgeIndex}`;
+          expandedEdges.push({
+            ...edge,
+            sourceFromVertexId: from.id,
+            sourceToVertexId: to.id,
+            stepIndex: edgeIndex,
+            ...savedLabelPositions.get(edgeKey),
+          });
+        });
+        expandedVertices.push(...intermediateVertices);
+        expandedVertices.push(to);
+      });
+
+      route.vertices = expandedVertices;
+      route.edges = expandedEdges;
       route.loading = false;
       this.renderActiveLayers();
       this.persist();
@@ -725,6 +1091,12 @@ export function graphApp() {
         activeRouteId: this.activeRouteId,
         filterMode: this.filterMode,
         mapStyle: this.mapStyle,
+        showVertexNames: this.showVertexNames,
+        edgeLabelMode: this.edgeLabelMode,
+        vertexLabelSize: this.vertexLabelSize,
+        edgeLabelSize: this.edgeLabelSize,
+        tripOrigin: this.tripOrigin,
+        tripDestination: this.tripDestination,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -736,6 +1108,26 @@ export function graphApp() {
       a.remove();
       URL.revokeObjectURL(url);
       this.showToast('Konfigurasi graf diekspor (JSON)');
+    },
+
+    async downloadMapPng() {
+      if (this.mapExporting) return;
+      this.mapExporting = true;
+      try {
+        const image = await exportMapPng(this.activeRoute ? structuredCloneRoute(this.activeRoute) : null);
+        const link = document.createElement('a');
+        link.href = image;
+        link.download = `graphroute-peta-a4-${new Date().toISOString().slice(0, 10)}.png`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        this.showToast('Peta A4 berhasil diunduh');
+      } catch (error) {
+        console.error('GraphRoute Studio: gagal mengekspor peta.', error);
+        this.showToast('Ekspor peta gagal. Coba gunakan Tile Light.');
+      } finally {
+        this.mapExporting = false;
+      }
     },
 
     triggerImport() {
@@ -765,10 +1157,18 @@ export function graphApp() {
           ? parsed.activeRouteId
           : this.routes[0]?.id || null;
         this.filterMode = parsed.filterMode === 'all' ? 'all' : 'single';
+        this.showVertexNames = parsed.showVertexNames !== false;
+        this.tripOrigin = parsed.tripOrigin || this.tripOrigin;
+        this.tripDestination = parsed.tripDestination || this.tripDestination;
+        this.tripOriginQuery = this.tripOrigin?.query || '';
+        this.tripDestinationQuery = this.tripDestination?.query || '';
         if (parsed.mapStyle === 'light' || parsed.mapStyle === 'dark') {
           this.mapStyle = parsed.mapStyle;
           setMapStyle(this.mapStyle);
         }
+        this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode) ? parsed.edgeLabelMode : this.edgeLabelMode;
+        if (Number.isFinite(Number(parsed.vertexLabelSize))) this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize)));
+        if (Number.isFinite(Number(parsed.edgeLabelSize))) this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize)));
 
         await this.recomputeImportedRoutes();
         this.persist();
@@ -809,11 +1209,26 @@ function structuredCloneRoute(route) {
     name: route.name,
     color: route.color,
     loading: !!route.loading,
-    vertices: route.vertices.map((v) => ({ id: v.id, lat: v.lat, lng: v.lng, name: v.name || '' })),
+    vertices: route.vertices.map((v) => ({
+      id: v.id,
+      lat: v.lat,
+      lng: v.lng,
+      name: v.name || '',
+      ...(v.autoGenerated ? { autoGenerated: true } : {}),
+      ...(v.routeWaypoint ? { routeWaypoint: true } : {}),
+      ...(Number.isFinite(v.labelLat) ? { labelLat: v.labelLat } : {}),
+      ...(Number.isFinite(v.labelLng) ? { labelLng: v.labelLng } : {}),
+    })),
     edges: route.edges.map((e) => ({
       distanceKm: e.distanceKm,
+      streetName: e.streetName || 'Jalan Penghubung',
       geometry: e.geometry ? e.geometry.map(([lat, lng]) => [lat, lng]) : [],
       fallback: !!e.fallback,
+      ...(e.sourceFromVertexId ? { sourceFromVertexId: e.sourceFromVertexId } : {}),
+      ...(e.sourceToVertexId ? { sourceToVertexId: e.sourceToVertexId } : {}),
+      ...(Number.isFinite(e.stepIndex) ? { stepIndex: e.stepIndex } : {}),
+      ...(Number.isFinite(e.labelLat) ? { labelLat: e.labelLat } : {}),
+      ...(Number.isFinite(e.labelLng) ? { labelLng: e.labelLng } : {}),
     })),
   };
 }

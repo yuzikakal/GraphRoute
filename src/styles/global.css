@@ -38,6 +38,11 @@ body {
   background: #0a0f1a;
   font-family: 'Inter', sans-serif;
 }
+.gr-map-picking #gr-map,
+.gr-map-picking #gr-map .leaflet-container,
+.gr-map-picking #gr-map .leaflet-interactive {
+  cursor: crosshair !important;
+}
 
 .leaflet-control-zoom a {
   background-color: #111a2c !important;
@@ -80,21 +85,25 @@ body {
   cursor: grab;
 }
 .gr-vertex-name-label {
+  display: block;
+  width: max-content;
+  max-width: 160px;
+  box-sizing: border-box;
+  overflow: hidden;
   margin: 0;
-  padding: 4px 7px;
+  padding: 2px 5px;
   border: 1px solid rgba(148, 163, 184, 0.4);
-  border-radius: 5px;
-  background: rgba(10, 15, 26, 0.94);
+  border-radius: 4px;
+  background: rgba(10, 15, 26, 0.9);
   color: #e2e8f0;
-  font-size: 12px;
   font-weight: 600;
-  line-height: 16px;
-  white-space: nowrap;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: normal;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-  pointer-events: none;
-}
-.gr-vertex-name-label::before {
-  display: none;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
 }
 .light-map .gr-vertex-name-label {
   border-color: rgba(15, 23, 42, 0.2);
@@ -106,29 +115,35 @@ body {
 }
 
 .gr-edge-label {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: rgba(10, 15, 26, 0.9);
-  color: #e2e8f0;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
-  pointer-events: none;
-}
-.gr-edge-label::before {
-  display: none;
-}
-.leaflet-div-icon.gr-edge-label-anchor {
-  border: 0;
-  background: transparent;
-}
-.light-map .gr-edge-label {
+  display: block;
+  width: max-content;
+  max-width: 230px;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 2px 5px;
+  border: 1px solid var(--edge-color);
+  border-radius: 4px;
   background: rgba(255, 255, 255, 0.92);
   color: #0f172a;
-  border: 1px solid rgba(15, 23, 42, 0.15);
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 600;
+  line-height: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform-origin: center;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2);
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+}
+.gr-vertex-name-label:active,
+.gr-edge-label:active {
+  cursor: grabbing;
+}
+.leaflet-div-icon.gr-map-label-anchor {
+  border: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 /* Clean mode print-friendly map */
