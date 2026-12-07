@@ -70,49 +70,35 @@ body {
   color: #475569 !important;
 }
 
-/* Vertex marker */
-.gr-vertex-marker {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  color: #06090f;
-  font-weight: 700;
-  font-size: 12px;
-  font-family: 'JetBrains Mono', monospace;
-  border: 2px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  cursor: grab;
-}
-.gr-vertex-name-label {
-  display: block;
+/* Rotatable Label Container & Canva/Figma-style Rotate Handle */
+.gr-rotatable-label {
   position: relative;
+  display: block;
   width: max-content;
-  max-width: 160px;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
   margin: 0;
-  padding: 2px 5px;
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  border-radius: 4px;
-  background: rgba(10, 15, 26, 0.9);
-  color: #e2e8f0;
-  font-weight: 600;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: normal;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
   pointer-events: auto;
   cursor: grab;
   user-select: none;
 }
-.light-map .gr-vertex-name-label {
-  border-color: rgba(15, 23, 42, 0.2);
-  background: rgba(255, 255, 255, 0.96);
-  color: #0f172a;
-}
-.gr-vertex-marker:active {
+.gr-rotatable-label:active {
   cursor: grabbing;
+}
+
+/* Label nama simpul: kontras gelap, lega, dan terpisah dari label sisi putih */
+.gr-vertex-name-label {
+  border: none;
+  border-radius: 4px;
+  background: rgba(51, 65, 85, 0.92);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.28);
+}
+.light-map .gr-vertex-name-label {
+  border: none;
+  background: rgba(51, 65, 85, 0.92);
+  color: #ffffff;
 }
 
 .gr-edge-label {
@@ -132,58 +118,80 @@ body {
   line-height: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transform-origin: center;
   box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2);
-  pointer-events: auto;
-  cursor: grab;
-  user-select: none;
 }
-.gr-vertex-name-label:active,
-.gr-edge-label:active {
-  cursor: grabbing;
-}
+
 .gr-label-rotate-controls {
   position: absolute;
-  top: -10px;
-  right: -9px;
+  top: -26px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 100ms ease;
+  opacity: 0;
+  transition: opacity 120ms ease;
+  z-index: 1000;
 }
 .gr-rotatable-label:hover .gr-label-rotate-controls,
 .gr-rotatable-label:focus-within .gr-label-rotate-controls {
   opacity: 1;
   pointer-events: auto;
 }
+.gr-label-rotate-stem {
+  width: 1px;
+  height: 10px;
+  background: rgba(34, 211, 238, 0.7);
+}
 .gr-label-rotate-handle {
   display: flex;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(15, 23, 42, 0.45);
-  border-radius: 999px;
-  background: #fff;
-  color: #0f172a;
-  font-size: 12px;
-  line-height: 1;
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  border-radius: 9999px;
+  background: #0a0f1a;
+  color: #22d3ee;
   cursor: grab;
   touch-action: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  transition: background-color 150ms ease, transform 150ms ease, border-color 150ms ease;
+}
+.gr-label-rotate-handle:hover {
+  background: #111a2c;
+  border-color: #22d3ee;
+  transform: scale(1.1);
 }
 .gr-label-rotate-handle:active {
   cursor: grabbing;
 }
+.gr-rotate-icon {
+  width: 12px;
+  height: 12px;
+}
+.light-map .gr-label-rotate-handle {
+  background: #ffffff;
+  color: #0284c7;
+  border-color: rgba(2, 132, 199, 0.4);
+}
+.light-map .gr-label-rotate-stem {
+  background: rgba(2, 132, 199, 0.6);
+}
 .gr-label-angle {
-  padding: 1px 3px;
+  position: absolute;
+  top: -16px;
+  left: calc(100% + 4px);
+  padding: 1px 4px;
   border-radius: 3px;
-  background: rgba(15, 23, 42, 0.9);
-  color: #fff;
+  background: rgba(10, 15, 26, 0.95);
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  color: #22d3ee;
   font: 9px/1.2 'JetBrains Mono', monospace;
   white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.4);
 }
 .leaflet-div-icon.gr-map-label-anchor {
   border: 0;
@@ -191,11 +199,25 @@ body {
   overflow: visible;
 }
 
+/* Marker simpul Leaflet: bentuk bulat dari Tailwind rounded-full */
+.gr-vertex-marker-anchor {
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+.gr-vertex-marker {
+  border-radius: 9999px;
+  aspect-ratio: 1 / 1;
+}
+
 /* Clean mode print-friendly map */
 .clean-mode-active .leaflet-control-zoom,
 .clean-mode-active .leaflet-control-attribution {
   opacity: 0.35;
   transition: opacity 0.2s ease;
+}
+.clean-mode-active .gr-label-rotate-controls {
+  display: none !important;
 }
 
 /* Fade/slide transitions for sidebar panels */

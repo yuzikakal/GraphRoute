@@ -1237,6 +1237,15 @@ export function graphApp() {
         this.showToast('Gagal menyalin — salin manual dari kotak teks');
       }
     },
+
+    updateEdgeName(routeId, edgeIndex, name) {
+      const route = this.routes.find((item) => item.id === routeId);
+      const edge = route && route.edges[edgeIndex];
+      if (!edge) return;
+      edge.streetName = name.trim();
+      this.renderActiveLayers();
+      this.persist();
+    },
   };
 }
 

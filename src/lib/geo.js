@@ -153,7 +153,7 @@ export function strategicRouteGraph(osrmRoute, origin, destination, idFactory) {
           stepIndex: index + 1,
           lat: point[0],
           lng: point[1],
-          name: `${currentName} – ${nextName}`,
+          name: shortenIntersectionName(currentName, nextName),
         });
         distanceSinceBoundaryKm = 0;
       }
@@ -300,3 +300,17 @@ export async function fetchOsrmEdge(lat1, lng1, lat2, lng2) {
     };
   }
 }
+
+const shortenIntersectionName = (currentName, nextName) => {
+    const cleanLabel = (name) => String(name || '')
+      .replace(/^(jalan|jl\.?)\s+/i, '')
+      .replace(/\b(jalan|jl\.?)\b/gi, '')
+      .replace(/[–—|,/].*$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const wordsFor = (name) => cleanLabel(name).split(/\s+/).filter(Boolean).slice(0, 3).join(' ');
+    const candidate = wordsFor(nextName) || wordsFor(currentName);
+    if (!candidate) return 'Simpang Jalan';
+    return /^simpang\b/i.test(candidate) ? candidate : `Simpang ${candidate}`;
+  };

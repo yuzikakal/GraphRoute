@@ -170,10 +170,11 @@ export function destroyRouteLayers(routeId) {
 }
 
 function vertexDivIcon(color, label, isActive, size = 32) {
+  const fontSize = Math.max(9, Math.round(size * 0.4));
   return L.divIcon({
-    className: '',
-    html: `<div class="gr-vertex-marker" style="width:${size}px;height:${size}px;font-size:${Math.max(8, Math.round(size * 0.4))}px;background:${color};${
-      isActive ? 'outline:3px solid rgba(255,255,255,0.55);outline-offset:2px;' : ''
+    className: 'gr-vertex-marker-anchor',
+    html: `<div class="gr-vertex-marker flex aspect-square items-center justify-center rounded-full border-2 border-white/90 bg-current shadow-lg font-mono font-bold text-slate-950 cursor-grab active:cursor-grabbing" style="width:${size}px;height:${size}px;font-size:${fontSize}px;background:${color};border-radius:9999px;box-sizing:border-box;${
+      isActive ? 'outline:3px solid rgba(255,255,255,0.7);outline-offset:2px;' : ''
     }">${label}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
@@ -221,19 +222,32 @@ function labelPosition(map, lat, lng, offset) {
 
 function labelIcon(content, className, fontSize, color, angle = 0) {
   const element = document.createElement('span');
-  element.className = `${className} gr-rotatable-label`;
+  element.className = 'gr-rotatable-label';
   element.style.fontSize = `${fontSize}px`;
   element.style.setProperty('--edge-color', color);
   element.dataset.angle = String(angle);
 
+  const box = document.createElement('span');
+  box.className = className;
+
   const text = document.createElement('span');
   text.className = 'gr-label-text';
   text.textContent = content;
-  element.appendChild(text);
+  box.appendChild(text);
+  element.appendChild(box);
 
   const controls = document.createElement('span');
   controls.className = 'gr-label-rotate-controls';
-  controls.innerHTML = '<button type="button" class="gr-label-rotate-handle" aria-label="Putar label" title="Seret untuk memutar label">↻</button><span class="gr-label-angle" aria-live="polite"></span>';
+  controls.innerHTML = `
+    <span class="gr-label-rotate-stem"></span>
+    <button type="button" class="gr-label-rotate-handle" aria-label="Putar label" title="Seret untuk memutar label">
+      <svg viewBox="0 0 24 24" class="gr-rotate-icon" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/>
+        <path d="M21 3v5h-5"/>
+      </svg>
+    </button>
+    <span class="gr-label-angle" aria-live="polite"></span>
+  `;
   element.appendChild(controls);
   element.style.transform = `translate(-50%, -50%) rotate(${angle}deg)`;
   return L.divIcon({
@@ -682,15 +696,18 @@ export async function exportMapPng(route) {
     Object.assign(container.style, {
       position: 'relative',
       inset: 'auto',
-      width: '900px',
-      height: '1273px',
+      width: '780px',
+      height: '1240px',
       flex: 'none',
     });
     map.invalidateSize({ animate: false });
-    if (route?.vertices?.length) fitToRoute(route);
+    if (route?.vertices?.length) {
+      const bounds = L.latLngBounds(route.vertices.map((vertex) => [vertex.lat, vertex.lng]));
+      map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16 });
+    }
     await waitForMapTiles(tileLayer);
     return await toPng(container, {
-      pixelRatio: 2.5,
+      pixelRatio: 3,
       cacheBust: true,
       backgroundColor: '#ffffff',
     });
