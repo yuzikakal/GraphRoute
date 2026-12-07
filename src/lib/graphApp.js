@@ -118,6 +118,7 @@ export function graphApp() {
     vertexSize: 32,
     showVertexNames: true,
     edgeLabelMode: 'both',
+    multiColorEdges: false,
     vertexLabelSize: 8,
     edgeLabelSize: 8.5,
     mapExporting: false,
@@ -282,6 +283,7 @@ export function graphApp() {
           this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode)
             ? parsed.edgeLabelMode
             : 'both';
+          this.multiColorEdges = parsed.multiColorEdges === true;
           this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize) || 8));
           this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize) || 8.5));
           this.tripOrigin = parsed.tripOrigin || null;
@@ -309,6 +311,7 @@ export function graphApp() {
           vertexSize: this.vertexSize,
           showVertexNames: this.showVertexNames,
           edgeLabelMode: this.edgeLabelMode,
+          multiColorEdges: this.multiColorEdges,
           vertexLabelSize: this.vertexLabelSize,
           edgeLabelSize: this.edgeLabelSize,
           tripOrigin: this.tripOrigin,
@@ -660,7 +663,8 @@ export function graphApp() {
           this.vertexLabelSize,
           this.edgeLabelSize,
           (routeId, vertexId, lat, lng, angle) => this.onVertexLabelDragEnd(routeId, vertexId, lat, lng, angle),
-          (routeId, edgeIndex, lat, lng, angle) => this.onEdgeLabelDragEnd(routeId, edgeIndex, lat, lng, angle)
+          (routeId, edgeIndex, lat, lng, angle) => this.onEdgeLabelDragEnd(routeId, edgeIndex, lat, lng, angle),
+          r.id === this.activeRouteId && this.multiColorEdges
         );
         showRoute(r.id);
       });
@@ -698,6 +702,12 @@ export function graphApp() {
     setEdgeLabelMode(mode) {
       if (!['street', 'weight', 'both', 'hidden'].includes(mode)) return;
       this.edgeLabelMode = mode;
+      this.renderActiveLayers();
+      this.persist();
+    },
+
+    setMultiColorEdges(enabled) {
+      this.multiColorEdges = Boolean(enabled);
       this.renderActiveLayers();
       this.persist();
     },
@@ -743,6 +753,7 @@ export function graphApp() {
       this.mapStyle = 'dark';
       this.showVertexNames = true;
       this.edgeLabelMode = 'both';
+      this.multiColorEdges = false;
       this.vertexLabelSize = 8;
       this.edgeLabelSize = 8.5;
       this.tripOrigin = null;
@@ -1239,6 +1250,7 @@ export function graphApp() {
         mapStyle: this.mapStyle,
         showVertexNames: this.showVertexNames,
         edgeLabelMode: this.edgeLabelMode,
+        multiColorEdges: this.multiColorEdges,
         vertexLabelSize: this.vertexLabelSize,
         edgeLabelSize: this.edgeLabelSize,
         tripOrigin: this.tripOrigin,
@@ -1273,7 +1285,8 @@ export function graphApp() {
             ? structuredCloneRoute(this.activeRoute)
             : null,
           (msg) => this.showToast(msg),
-          liveBearing
+          liveBearing,
+          this.multiColorEdges
         );
 
         const link = document.createElement('a');
@@ -1357,6 +1370,7 @@ export function graphApp() {
         this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode)
           ? parsed.edgeLabelMode
           : this.edgeLabelMode;
+        this.multiColorEdges = parsed.multiColorEdges === true;
         if (Number.isFinite(Number(parsed.vertexLabelSize)))
           this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize)));
         if (Number.isFinite(Number(parsed.edgeLabelSize)))

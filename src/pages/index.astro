@@ -83,6 +83,17 @@ import MobileNotice from "../components/MobileNotice.astro";
               <button type="button" @click="setEdgeLabelMode('both')" :aria-pressed="edgeLabelMode === 'both'" :class="edgeLabelMode === 'both' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Gabungan</button>
               <button type="button" @click="setEdgeLabelMode('hidden')" :aria-pressed="edgeLabelMode === 'hidden'" :class="edgeLabelMode === 'hidden' ? 'border-accent-cyan/60 bg-accent-cyan/10 text-accent-cyan' : 'border-navy-600 text-slate-400 hover:bg-navy-800'" class="rounded border px-1 py-1.5 text-[10px]">Sembunyi</button>
             </div>
+            <label class="mb-3 flex cursor-pointer items-center justify-between gap-3 rounded-md border border-navy-700 bg-navy-900/70 px-2.5 py-2 text-[11px] text-slate-300">
+              <span>
+                <span class="block font-semibold text-slate-200">Warna berbeda per sisi</span>
+                <span class="mt-0.5 block text-[10px] text-slate-500">Hanya diterapkan pada rute aktif</span>
+              </span>
+              <span class="relative inline-flex shrink-0 items-center">
+                <input type="checkbox" x-model="multiColorEdges" @change="setMultiColorEdges($event.target.checked)" class="peer sr-only" aria-label="Warna berbeda per sisi" />
+                <span class="h-5 w-9 rounded-full border border-navy-600 bg-navy-800 transition-colors peer-checked:border-accent-cyan/60 peer-checked:bg-accent-cyan/30 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent-cyan"></span>
+                <span class="pointer-events-none absolute left-0.5 h-4 w-4 rounded-full bg-slate-400 shadow transition-transform peer-checked:translate-x-4 peer-checked:bg-accent-cyan"></span>
+              </span>
+            </label>
             <label class="mb-2 flex items-center gap-3 text-[11px] text-slate-400">
               <span class="shrink-0">Font nama simpul</span>
               <input type="range" min="7" max="13" step="1" :value="vertexLabelSize" @input="setVertexLabelSize($event.target.value)" class="min-w-0 flex-1 accent-cyan-400" aria-label="Ukuran font nama simpul" />

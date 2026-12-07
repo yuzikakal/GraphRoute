@@ -33,6 +33,24 @@ export const TILE_DARK_URL =
 const TILE_ATTRIBUTION =
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; Esri';
 
+export const EDGE_SEGMENT_COLORS = [
+  "#ef4444", // Merah
+  "#3b82f6", // Biru
+  "#eab308", // Kuning
+  "#a855f7", // Ungu
+  "#f97316", // Orange
+  "#22c55e", // Hijau
+  "#ec4899", // Pink
+  "#92400e", // Coklat
+  "#4f46e5", // Nila
+  "#94a3b8", // Abu-abu
+];
+
+function resolveEdgeColor(routeColor, edgeIndex, multiColorEdges) {
+  if (!multiColorEdges) return routeColor;
+  return EDGE_SEGMENT_COLORS[edgeIndex % EDGE_SEGMENT_COLORS.length];
+}
+
 function normalizeBearing(degrees) {
   const value = Number(degrees);
 
@@ -518,6 +536,7 @@ export function renderRoute(
   edgeLabelSize = 8.5,
   onVertexLabelDragEnd = () => {},
   onEdgeLabelDragEnd = () => {},
+  multiColorEdges = false,
 ) {
   const { map } = registry;
   if (!map) return;
@@ -586,8 +605,21 @@ export function renderRoute(
       [vTo.lat, vTo.lng],
     ];
 
+    // Tentukan warna segmen
+    const edgeColor = resolveEdgeColor(route.color, index, multiColorEdges);
+
+    // Efek glow tipis saat multiColorEdges aktif agar batas antar ruas lebih tegas
+    if (multiColorEdges && isActiveRoute) {
+      L.polyline(latlngs, {
+        color: edgeColor,
+        weight: 10,
+        opacity: 0.22,
+        interactive: false,
+      }).addTo(polylineLayer);
+    }
+
     const polyline = L.polyline(latlngs, {
-      color: route.color,
+      color: edgeColor,
       weight: isActiveRoute ? 5 : 3.5,
       opacity: isActiveRoute ? 0.95 : 0.6,
       dashArray: edge.fallback ? "6 6" : null,
@@ -628,6 +660,7 @@ export function renderRoute(
         kind: "edge",
         id: index,
         index,
+        color: edgeColor,
         text: labelText,
         className: "gr-edge-label",
         fontSize: edgeLabelSize,
@@ -645,6 +678,8 @@ export function renderRoute(
   });
 
   labels.forEach((descriptor) => {
+    const itemColor =
+      descriptor.kind === "edge" ? descriptor.color : route.color;
     const layout = descriptor.savedPosition
       ? { position: descriptor.position, displaced: false }
       : findLabelPosition(
@@ -672,7 +707,7 @@ export function renderRoute(
     let leaderLine = null;
     if (needsLeader) {
       leaderLine = L.polyline([descriptor.anchor, position], {
-        color: route.color,
+        color: itemColor,
         weight: 1,
         opacity: 0.75,
         dashArray: "3 4",
@@ -688,7 +723,7 @@ export function renderRoute(
         descriptor.text,
         descriptor.className,
         descriptor.fontSize,
-        route.color,
+        itemColor,
         descriptor.angle,
       ),
       draggable: true,
@@ -701,7 +736,7 @@ export function renderRoute(
       const pPt = map.latLngToLayerPoint(pos);
       if (!leaderLine && (force || aPt.distanceTo(pPt) > 30)) {
         leaderLine = L.polyline([descriptor.anchor, pos], {
-          color: route.color,
+          color: itemColor,
           weight: 1,
           opacity: 0.75,
           dashArray: "3 4",
@@ -1249,6 +1284,7 @@ export async function exportMapPng(
   route,
   onStatus = () => {},
   bearingOverride = null,
+  multiColorEdges = false,
 ) {
   const { map, tileDark, tileLight } = registry;
 
@@ -1405,7 +1441,12 @@ export async function exportMapPng(
       );
 
       return points.length > 1
-        ? [{ points, color: route.color, fallback: edge.fallback }]
+        ? [{
+              points,
+              color: resolveEdgeColor(route.color, index, multiColorEdges), // <-- Ubah baris ini
+              fallback: edge.fallback,
+            },
+          ]
         : [];
     });
 
