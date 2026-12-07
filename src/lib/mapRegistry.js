@@ -1287,34 +1287,28 @@ export async function exportMapPng(
   multiColorEdges = false,
 ) {
   const { map, tileDark, tileLight } = registry;
-
   const container = document.getElementById("gr-map");
 
   if (!map || !container) {
     throw new Error("Peta belum siap untuk diekspor.");
   }
 
-  // =====================================================
-  // KONFIGURASI A4
-  // =====================================================
+  const totalDistanceKm = getRouteTotalDistanceKm(route);
+  const vertices = route?.vertices || [];
+  const allPoints = getRouteExportPoints(route);
+  const useSplitTopBottom =
+    totalDistanceKm > 10 && vertices.length >= 4 && allPoints.length > 1;
 
-  const A4_WIDTH = 900;
-  const A4_HEIGHT = 1272;
-  const PIXEL_RATIO = 2.5;
-
-  // =====================================================
-  // SIMPAN KONDISI AWAL PETA
-  // =====================================================
+  // Gunakan kanvas virtual A4 lebih besar (1350x1908) saat >10km agar zoom tembus >=14 (ubin jalan detail)
+  const A4_WIDTH = useSplitTopBottom ? 1350 : 900;
+  const A4_HEIGHT = useSplitTopBottom ? 1908 : 1272;
+  const PIXEL_RATIO = useSplitTopBottom ? 2 : 2.5;
 
   const originalStyle = container.getAttribute("style");
-
   const originalCenter = map.getCenter();
   const originalZoom = map.getZoom();
   const originalBearing = getMapBearing();
 
-  // Penting:
-  // Number(null) === 0, sehingga null tidak boleh
-  // dianggap sebagai bearingOverride yang valid.
   const hasBearingOverride =
     bearingOverride !== null &&
     bearingOverride !== undefined &&
@@ -1326,26 +1320,18 @@ export async function exportMapPng(
 
   const tileLayer = map.hasLayer(tileLight) ? tileLight : tileDark;
 
-  // =====================================================
-  // SIMPAN CONTROL
-  // =====================================================
-
   const zoomControl = container.querySelector(".leaflet-control-zoom");
-
   const attributionControl = container.querySelector(
     ".leaflet-control-attribution",
   );
-
   const tilePane = container.querySelector(".leaflet-tile-pane");
   const overlayPane = container.querySelector(".leaflet-overlay-pane");
   const markerPane = container.querySelector(".leaflet-marker-pane");
 
   const originalZoomDisplay = zoomControl ? zoomControl.style.display : "";
-
   const originalAttrDisplay = attributionControl
     ? attributionControl.style.display
     : "";
-
   const originalTilePaneDisplay = tilePane ? tilePane.style.display : "";
   const originalOverlayPaneDisplay = overlayPane
     ? overlayPane.style.display
@@ -1356,33 +1342,36 @@ export async function exportMapPng(
     zoomControl.style.display = "none";
   }
 
-  // =====================================================
-  // HELPER: UBAH UKURAN VIEWPORT
-  // =====================================================
+  // Matikan sementara animasi fade-in tile Leaflet agar tidak ada bagian peta yang terlihat pudar/putih
+  const antiFadeStyle = document.createElement("style");
+  antiFadeStyle.textContent = `
+    #gr-map .leaflet-tile,
+    #gr-map .leaflet-tile-container,
+    #gr-map .leaflet-zoom-animated {
+      transition: none !important;
+      animation: none !important;
+    }
+    #gr-map .leaflet-tile-loaded {
+      opacity: 1 !important;
+    }
+  `;
+  document.head.appendChild(antiFadeStyle);
 
   const applyBoxSize = (width, height) => {
     Object.assign(container.style, {
       position: "fixed",
-
       top: "0px",
       left: "0px",
-
       right: "auto",
       bottom: "auto",
-
       width: `${width}px`,
       height: `${height}px`,
-
       minWidth: `${width}px`,
       maxWidth: `${width}px`,
-
       minHeight: `${height}px`,
       maxHeight: `${height}px`,
-
       boxSizing: "border-box",
-
       zIndex: "9999",
-
       flex: "none",
     });
 
@@ -1392,101 +1381,127 @@ export async function exportMapPng(
     });
   };
 
-  // =====================================================
-  // HELPER: SINKRONKAN VIEW DAN BEARING
-  // =====================================================
-
   const syncViewAndBearing = (
     centerLatLng,
     zoomLevel,
     bearing = activeBearing,
   ) => {
     const normalizedBearing = normalizeBearing(bearing);
-
-    map.setView(centerLatLng, zoomLevel, {
-      animate: false,
-    });
-
+    map.setView(centerLatLng, zoomLevel, { animate: false });
     if (typeof map.setBearing === "function") {
       map.setBearing(normalizedBearing);
     }
-
     registry.bearing = normalizedBearing;
   };
 
-  // =====================================================
-  // PROSES EKSPOR
-  // =====================================================
-
   try {
-    applyBoxSize(A4_WIDTH, A4_HEIGHT);
-    syncViewAndBearing(originalCenter, originalZoom, activeBearing);
-    await waitForAnimationFrames(2);
-    await waitForMapTiles(tileLayer, container);
+    const sections = [];
 
-    const routePaths = (route?.edges || []).flatMap((edge, index) => {
-      const from = route?.vertices?.[index];
-      const to = route?.vertices?.[index + 1];
-      const latlngs =
-        Array.isArray(edge.geometry) && edge.geometry.length > 1
-          ? edge.geometry
-          : from && to
-            ? [
-                [from.lat, from.lng],
-                [to.lat, to.lng],
-              ]
-            : [];
-      const points = latlngs.map((point) =>
-        map.latLngToContainerPoint(point),
+    if (useSplitTopBottom) {
+      const halfH = A4_HEIGHT / 2;
+      const OUTER_MARGIN_Y = 72;
+      const SIDE_MARGIN_X = 90;
+
+      const metrics12 = getRotatedScreenMetrics(
+        map,
+        allPoints,
+        12,
+        activeBearing,
       );
 
-      return points.length > 1
-        ? [{
-              points,
-              color: resolveEdgeColor(route.color, index, multiColorEdges), // <-- Ubah baris ini
-              fallback: edge.fallback,
-            },
-          ]
-        : [];
-    });
+      const usableHalfH = Math.max(100, halfH - OUTER_MARGIN_Y);
+      const usableW = Math.max(100, A4_WIDTH - SIDE_MARGIN_X * 2);
+      const halfSpanY12 = Math.max(1, metrics12.spanY / 2);
 
-    onStatus(`Merender peta A4 (rotasi ${Math.round(activeBearing)}°)...`);
+      const scale = Math.min(
+        usableW / metrics12.spanX,
+        usableHalfH / halfSpanY12,
+      );
+      const sharedZoom = getSafeFittedZoom(
+        map,
+        12 + Math.log2(Math.max(scale, 0.000001)),
+        17.5,
+      );
 
-    if (overlayPane) overlayPane.style.display = "none";
-    if (markerPane) markerPane.style.display = "none";
-    await waitForAnimationFrames(2);
-    const baseDataUrl = await toPng(container, {
-      width: A4_WIDTH,
-      height: A4_HEIGHT,
-      pixelRatio: PIXEL_RATIO,
-      cacheBust: true,
-      backgroundColor: "#ffffff",
-      filter: (node) =>
-        !node?.classList?.contains("gr-label-rotate-controls"),
-    });
+      const bearingRad = (activeBearing * Math.PI) / 180;
+      const origin = map.project(allPoints[0], sharedZoom);
 
-    if (overlayPane) overlayPane.style.display = "none";
-    if (markerPane) markerPane.style.display = originalMarkerPaneDisplay;
-    if (tilePane) tilePane.style.display = "none";
-    if (attributionControl) {
-      attributionControl.style.display = "none";
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+
+      allPoints.forEach((pt) => {
+        const proj = map.project(pt, sharedZoom);
+        const scr = rotateVector(
+          proj.x - origin.x,
+          proj.y - origin.y,
+          bearingRad,
+        );
+        if (scr.x < minX) minX = scr.x;
+        if (scr.x > maxX) maxX = scr.x;
+        if (scr.y < minY) minY = scr.y;
+        if (scr.y > maxY) maxY = scr.y;
+      });
+
+      const sharedCenterX = (minX + maxX) / 2;
+      const midCenterY = (minY + maxY) / 2;
+      const topCenterY = midCenterY - halfH / 2;
+      const bottomCenterY = midCenterY + halfH / 2;
+
+      const screenToLatLng = (scrX, scrY) => {
+        const world = rotateVector(scrX, scrY, -bearingRad);
+        return map.unproject(
+          L.point(origin.x + world.x, origin.y + world.y),
+          sharedZoom,
+        );
+      };
+
+      sections.push(
+        {
+          label: "Bagian Atas",
+          center: screenToLatLng(sharedCenterX, topCenterY),
+          zoom: sharedZoom,
+          width: A4_WIDTH,
+          height: halfH,
+          destY: 0,
+          isLast: false,
+        },
+        {
+          label: "Bagian Bawah",
+          center: screenToLatLng(sharedCenterX, bottomCenterY),
+          zoom: sharedZoom,
+          width: A4_WIDTH,
+          height: halfH,
+          destY: halfH,
+          isLast: true,
+        },
+      );
+    } else {
+      // Rute <= 10 km: 1x capture utuh
+      const fullView = allPoints.length
+        ? calculateExportView(
+            map,
+            allPoints,
+            A4_WIDTH,
+            A4_HEIGHT,
+            activeBearing,
+            75,
+            17,
+          )
+        : { center: originalCenter, zoom: originalZoom };
+
+      sections.push({
+        label: "Utuh",
+        center: fullView.center,
+        zoom: fullView.zoom,
+        width: A4_WIDTH,
+        height: A4_HEIGHT,
+        destY: 0,
+        isLast: true,
+      });
     }
-    container.style.backgroundColor = "transparent";
-    await waitForAnimationFrames(2);
-    const foregroundDataUrl = await toPng(container, {
-      width: A4_WIDTH,
-      height: A4_HEIGHT,
-      pixelRatio: PIXEL_RATIO,
-      cacheBust: true,
-      backgroundColor: "transparent",
-      filter: (node) =>
-        !node?.classList?.contains("gr-label-rotate-controls"),
-    });
 
-    const [baseImage, foregroundImage] = await Promise.all([
-      loadImageFromDataUrl(baseDataUrl),
-      loadImageFromDataUrl(foregroundDataUrl),
-    ]);
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(A4_WIDTH * PIXEL_RATIO);
     canvas.height = Math.round(A4_HEIGHT * PIXEL_RATIO);
@@ -1498,44 +1513,126 @@ export async function exportMapPng(
 
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(baseImage, 0, 0, canvas.width, canvas.height);
-    context.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, 0);
 
-    routePaths.forEach(({ points, color, fallback }) => {
+    const routeLineWidth = useSplitTopBottom ? 6.5 : 5;
+
+    for (let i = 0; i < sections.length; i += 1) {
+      const sec = sections[i];
+      onStatus(
+        sections.length > 1
+          ? `Merender ${sec.label} (${i + 1}/2, rotasi ${Math.round(activeBearing)}°)...`
+          : `Merender peta A4 (rotasi ${Math.round(activeBearing)}°)...`,
+      );
+
+      applyBoxSize(sec.width, sec.height);
+      syncViewAndBearing(sec.center, sec.zoom, activeBearing);
+      await waitForAnimationFrames(2);
+      await waitForMapTiles(tileLayer, container);
+      // Pastikan seluruh tile selesai di-paint sebelum toPng
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      // Layer 1: Peta dasar (tile)
+      if (overlayPane) overlayPane.style.display = "none";
+      if (markerPane) markerPane.style.display = "none";
+      if (tilePane) tilePane.style.display = originalTilePaneDisplay;
+      if (attributionControl) {
+        attributionControl.style.display = sec.isLast
+          ? originalAttrDisplay
+          : "none";
+      }
+      await waitForAnimationFrames(2);
+
+      const baseDataUrl = await toPng(container, {
+        width: sec.width,
+        height: sec.height,
+        pixelRatio: PIXEL_RATIO,
+        cacheBust: true,
+        backgroundColor: "#ffffff",
+        filter: (node) =>
+          !node?.classList?.contains("gr-label-rotate-controls"),
+      });
+
+      // Layer 2: Marker & Label
+      if (overlayPane) overlayPane.style.display = "none";
+      if (markerPane) markerPane.style.display = originalMarkerPaneDisplay;
+      if (tilePane) tilePane.style.display = "none";
+      if (attributionControl) attributionControl.style.display = "none";
+      container.style.backgroundColor = "transparent";
+      await waitForAnimationFrames(2);
+
+      const foregroundDataUrl = await toPng(container, {
+        width: sec.width,
+        height: sec.height,
+        pixelRatio: PIXEL_RATIO,
+        cacheBust: true,
+        backgroundColor: "transparent",
+        filter: (node) =>
+          !node?.classList?.contains("gr-label-rotate-controls"),
+      });
+
+      const [baseImage, foregroundImage] = await Promise.all([
+        loadImageFromDataUrl(baseDataUrl),
+        loadImageFromDataUrl(foregroundDataUrl),
+      ]);
+
+      const destY = Math.round(sec.destY * PIXEL_RATIO);
+      const destW = Math.round(sec.width * PIXEL_RATIO);
+      const destH = Math.round(sec.height * PIXEL_RATIO);
+
+      context.drawImage(baseImage, 0, destY, destW, destH);
+
+      // Gambar garis rute (mendukung multiColorEdges & fallback dash)
+      context.save();
       context.beginPath();
-      context.moveTo(points[0].x, points[0].y);
-      points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
-      context.strokeStyle = color;
-      context.lineWidth = 5;
-      context.lineCap = "round";
-      context.lineJoin = "round";
-      context.setLineDash(fallback ? [6, 6] : []);
-      context.stroke();
-    });
+      context.rect(0, destY, destW, destH);
+      context.clip();
+      context.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, destY);
 
-    context.setLineDash([]);
-    context.drawImage(
-      foregroundImage,
-      0,
-      0,
-      A4_WIDTH,
-      A4_HEIGHT,
-    );
+      (route?.edges || []).forEach((edge, index) => {
+        const from = route?.vertices?.[index];
+        const to = route?.vertices?.[index + 1];
+        const latlngs =
+          Array.isArray(edge.geometry) && edge.geometry.length > 1
+            ? edge.geometry
+            : from && to
+              ? [
+                  [from.lat, from.lng],
+                  [to.lat, to.lng],
+                ]
+              : [];
+        const points = latlngs.map((pt) => map.latLngToContainerPoint(pt));
+        if (points.length < 2) return;
+
+        const edgeColor = resolveEdgeColor(
+          route.color,
+          index,
+          multiColorEdges,
+        );
+        context.beginPath();
+        context.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
+        context.strokeStyle = edgeColor;
+        context.lineWidth = routeLineWidth;
+        context.lineCap = "round";
+        context.lineJoin = "round";
+        context.setLineDash(edge.fallback ? [6, 6] : []);
+        context.stroke();
+      });
+
+      context.restore();
+      context.drawImage(foregroundImage, 0, destY, destW, destH);
+    }
 
     return canvas.toDataURL("image/png");
   } finally {
-    // ===================================================
-    // PULIHKAN KONDISI AWAL PETA
-    // ===================================================
+    antiFadeStyle.remove();
 
     if (zoomControl) {
       zoomControl.style.display = originalZoomDisplay;
     }
-
     if (attributionControl) {
       attributionControl.style.display = originalAttrDisplay;
     }
-
     if (tilePane) tilePane.style.display = originalTilePaneDisplay;
     if (overlayPane) overlayPane.style.display = originalOverlayPaneDisplay;
     if (markerPane) markerPane.style.display = originalMarkerPaneDisplay;
@@ -1551,12 +1648,8 @@ export async function exportMapPng(
       pan: false,
     });
 
-    // Sangat penting:
-    // Kembalikan bearing awal, bukan activeBearing.
     syncViewAndBearing(originalCenter, originalZoom, originalBearing);
-
     await waitForAnimationFrames(2);
-
     completeLabelLayout(false);
   }
 }
