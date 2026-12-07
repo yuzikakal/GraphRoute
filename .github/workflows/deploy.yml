@@ -26,18 +26,17 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/setup-go@v5
+      - uses: oven-sh/setup-bun@v2
         with:
-          go-version: '1.23'
-          cache: false
+          bun-version: latest
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      # Builds the Astro site and embeds dist/ into a small Go server:
-      # one fully static linux/amd64 binary (~6 MB, no libc dependency).
+      # Builds the Astro site, embeds dist/ into a Bun server, compiles one binary.
+      # The server is Alpine Linux (musl), so the binary targets musl (needs `apk add libstdc++` there).
       - name: Build binary
-        run: make build
+        run: make build BUN_TARGET=bun-linux-x64-musl
 
       - name: Deploy to servertunnel
         env:
