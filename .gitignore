@@ -19,4 +19,4 @@ npm-debug.log*
 
 # compiled release
 build/
-server/assets.gen.ts
+server/dist/
