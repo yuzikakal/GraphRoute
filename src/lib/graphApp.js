@@ -1,16 +1,13 @@
 // ---------------------------------------------------------------------------
-// graphApp.js — the Alpine.js component factory for GraphRoute Studio.
-//
-// IMPORTANT reactivity boundary (see mapRegistry.js for the full rationale):
-// `this` here (the Alpine component instance) holds ONLY plain,
-// JSON-serializable state. Every single time we need to hand data to
-// Leaflet, we first pull it out via Alpine.raw(...) / JSON copies, so
-// Leaflet never receives — and never mutates — a reactive Proxy.
+// graphApp.js — Alpine.js component factory for GraphRoute Studio.
 // ---------------------------------------------------------------------------
 
 import {
   initMap,
   setMapStyle,
+  setMapBearing,
+  getMapBearing,
+  resetMapBearing,
   flyTo,
   invalidateSize,
   renderRoute,
@@ -46,7 +43,9 @@ const DEFAULT_ZOOM = 13;
 const ROUTE_PALETTE = ['#22d3ee', '#34d399', '#3b82f6', '#f59e0b', '#f472b6', '#a78bfa', '#fb7185', '#2dd4bf'];
 
 function parseCoordinatePair(value) {
-  const match = value.trim().match(/^\(?\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)?$/);
+  const match = value
+    .trim()
+    .match(/^\(?\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*,\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*\)?$/);
   if (!match) return null;
 
   const lat = Number(match[1]);
@@ -106,13 +105,16 @@ export function graphApp() {
   let locationSearchController = null;
   let locationSearchTimer = null;
   const journeySearchControllers = {};
+  const journeySearchTimers = {};
 
   return {
     // ---------------------------------------------------------------- state
     routes: defaultRoutes(),
     activeRouteId: null,
-    filterMode: 'single', // 'single' | 'all'
-    mapStyle: 'dark', // 'dark' | 'light'
+    filterMode: 'single',
+    mapStyle: 'dark',
+    mapBearing: 0,
+    sidebarTab: 'journey',
     vertexSize: 32,
     showVertexNames: true,
     edgeLabelMode: 'both',
@@ -123,9 +125,9 @@ export function graphApp() {
     mobileViewport: false,
     sidebarOpen: true,
     toast: null,
-    editingVertexKey: null, // `${routeId}::${vertexId}` currently being edited in sidebar
+    editingVertexKey: null,
     renamingRouteId: null,
-    notationView: 'markdown', // 'markdown' | 'latex'
+    notationView: 'markdown',
     importError: null,
     locationQuery: '',
     locationSuggestions: [],
@@ -169,6 +171,25 @@ export function graphApp() {
       return this.notationView === 'latex' ? fullReportLatex(plainRoutes) : fullReportMarkdown(plainRoutes);
     },
 
+    get journeyStepHint() {
+      if (this.mapPickTarget === 'origin') {
+        return '📍 Mode Pilih di Peta aktif: Klik lokasi mana saja di peta untuk menetapkan Titik Awal (Start).';
+      }
+      if (this.mapPickTarget === 'destination') {
+        return '🏁 Mode Pilih di Peta aktif: Klik lokasi mana saja di peta untuk menetapkan Titik Akhir (Tujuan).';
+      }
+      if (!this.tripOrigin && !this.tripDestination) {
+        return 'Langkah 1: Ketik nama tempat/koordinat pada kolom Titik Awal atau klik ikon pin untuk memilih langsung di peta.';
+      }
+      if (this.tripOrigin && !this.tripDestination) {
+        return 'Langkah 2: Titik Awal terkunci. Sekarang tentukan Titik Akhir (Tujuan) untuk menghitung jalur.';
+      }
+      if (!this.tripOrigin && this.tripDestination) {
+        return 'Langkah 2: Titik Akhir terkunci. Sekarang tentukan Titik Awal (Start) untuk memulai perhitungan.';
+      }
+      return 'Siap! Klik tombol "Buat 5 Alternatif Rute" untuk menghasilkan graf lintasan terpendek.';
+    },
+
     // ------------------------------------------------------------------ init
     init() {
       const syncViewport = () => {
@@ -190,15 +211,28 @@ export function graphApp() {
         MEDAN_CENTER,
         DEFAULT_ZOOM,
         this.mapStyle,
-        (lat, lng) => this.handleMapClick(lat, lng)
+        (lat, lng) => this.handleMapClick(lat, lng),
+        (bearing) => {
+          this.mapBearing = bearing;
+
+          clearTimeout(this._bearingPersistTimer);
+
+          this._bearingPersistTimer = setTimeout(() => {
+            this.persist();
+          }, 250);
+        }
       );
 
       this.renderActiveLayers();
 
-      // Keep Leaflet's internal size in sync whenever the sidebar or clean
-      // mode changes the map container's dimensions.
       this.$watch('cleanMode', () => this.$nextTick(() => invalidateSize()));
       this.$watch('sidebarOpen', () => this.$nextTick(() => invalidateSize()));
+      this.$watch('mapPickTarget', (target) => {
+        const mapEl = document.getElementById('gr-map');
+        if (mapEl) {
+          mapEl.style.cursor = target ? 'crosshair' : '';
+        }
+      });
 
       window.addEventListener('resize', () => {
         syncViewport();
@@ -216,25 +250,31 @@ export function graphApp() {
           this.routes = parsed.routes.map((r, i) => ({
             ...blankRoute(i + 1),
             ...r,
-            edges: Array.isArray(r.edges) ? r.edges.map((edge) => ({
-              ...edge,
-              labelLat: Number.isFinite(edge.labelLat) ? edge.labelLat : null,
-              labelLng: Number.isFinite(edge.labelLng) ? edge.labelLng : null,
-              labelAngle: Number.isFinite(edge.labelAngle) ? edge.labelAngle : null,
-            })) : [],
-            vertices: Array.isArray(r.vertices) ? r.vertices.map((vertex) => ({
-              ...vertex,
-              labelLat: Number.isFinite(vertex.labelLat) ? vertex.labelLat : null,
-              labelLng: Number.isFinite(vertex.labelLng) ? vertex.labelLng : null,
-              labelAngle: Number.isFinite(vertex.labelAngle) ? vertex.labelAngle : 0,
-            })) : [],
+            edges: Array.isArray(r.edges)
+              ? r.edges.map((edge) => ({
+                  ...edge,
+                  labelLat: Number.isFinite(edge.labelLat) ? edge.labelLat : null,
+                  labelLng: Number.isFinite(edge.labelLng) ? edge.labelLng : null,
+                  labelAngle: Number.isFinite(edge.labelAngle) ? edge.labelAngle : null,
+                }))
+              : [],
+            vertices: Array.isArray(r.vertices)
+              ? r.vertices.map((vertex) => ({
+                  ...vertex,
+                  labelLat: Number.isFinite(vertex.labelLat) ? vertex.labelLat : null,
+                  labelLng: Number.isFinite(vertex.labelLng) ? vertex.labelLng : null,
+                  labelAngle: Number.isFinite(vertex.labelAngle) ? vertex.labelAngle : 0,
+                }))
+              : [],
           }));
           this.activeRouteId = parsed.activeRouteId || this.routes[0].id;
           this.filterMode = parsed.filterMode || 'single';
           this.mapStyle = parsed.mapStyle || 'dark';
           this.vertexSize = Math.min(32, Math.max(12, Number(parsed.vertexSize) || 32));
           this.showVertexNames = parsed.showVertexNames !== false;
-          this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode) ? parsed.edgeLabelMode : 'both';
+          this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode)
+            ? parsed.edgeLabelMode
+            : 'both';
           this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize) || 8));
           this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize) || 8.5));
           this.tripOrigin = parsed.tripOrigin || null;
@@ -242,6 +282,9 @@ export function graphApp() {
           this.tripOriginQuery = this.tripOrigin?.query || '';
           this.tripDestinationQuery = this.tripDestination?.query || '';
           this.journeyGuideVisible = parsed.journeyGuideDismissed !== true;
+          this.mapBearing = (((Number(parsed.mapBearing) || 0) % 360) + 360) % 360;
+          this.sidebarTab = parsed.sidebarTab === 'editor' ? 'editor' : 'journey';
+          this.$nextTick(() => setMapBearing(this.mapBearing));
           this.persist();
         }
       } catch (err) {
@@ -264,6 +307,8 @@ export function graphApp() {
           tripOrigin: this.tripOrigin,
           tripDestination: this.tripDestination,
           journeyGuideDismissed: !this.journeyGuideVisible,
+          mapBearing: this.mapBearing,
+          sidebarTab: this.sidebarTab,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch (err) {
@@ -277,29 +322,26 @@ export function graphApp() {
       clearTimeout(this._toastTimer);
       this._toastTimer = setTimeout(() => {
         this.toast = null;
-      }, 2400);
+      }, 2600);
     },
 
     showGuide() {
-      window.alert([
-        '📖 PANDUAN SINGKAT GRAPHROUTE STUDIO',
-        '',
-        '1. KELOLA RUTE (P1 - Pn)',
-        '   • Klik [+ Rute] untuk menambah alternatif jalur.',
-        '   • Klik ikon salin untuk menduplikasi rute.',
-        '   • Seret ikon titik enam (⋮⋮) untuk mengurutkan ulang rute.',
-        '',
-        '2. TAMBAH & ATUR SIMPUL (V)',
-        '   • Klik di peta, cari nama jalan, atau tempel koordinat (lat, lng).',
-        '   • Geser pin di peta untuk menyesuaikan lokasi; jarak rute akan diperbarui.',
-        '   • Gunakan [sisip] atau seret simpul di sidebar untuk mengubah urutannya.',
-        '',
-        '3. SCREENSHOT LAPORAN BERSIH',
-        '   • Pilih [Fokus 1 Rute], [Light (Cetak)], lalu [Clean Mode].',
-        '',
-        '4. SALIN NOTASI & BACKUP',
-        '   • Salin tabel Markdown/LaTeX atau Export JSON untuk menyimpan data.',
-      ].join('\n'));
+      window.alert(
+        [
+          '📖 PANDUAN SINGKAT GRAPHROUTE STUDIO',
+          '',
+          '1. TENTUKAN TITIK AWAL & AKHIR (TAB PERJALANAN)',
+          '   • Ketik nama lokasi lalu pilih saran dari daftar, tempel koordinat (lat, lng), atau klik tombol pin lalu klik langsung pada peta.',
+          '   • Gunakan tombol tukar (⇅) untuk membalik titik awal & tujuan.',
+          '',
+          '2. EDIT MANUAL SIMPUL (TAB EDITOR)',
+          '   • Klik di peta pada tab Editor untuk menambah simpul (V1, V2, ...).',
+          '   • Geser pin di peta untuk menyesuaikan lokasi; jarak jalan otomatis dihitung ulang.',
+          '',
+          '3. SCREENSHOT LAPORAN BERSIH',
+          '   • Pilih [Fokus 1 Rute], [Light (Cetak)], lalu [Clean Mode] atau [Unduh Peta A4].',
+        ].join('\n')
+      );
     },
 
     onLocationInput(value) {
@@ -320,18 +362,20 @@ export function graphApp() {
       const coordinates = parseCoordinatePair(value);
       if (coordinates) {
         const label = `${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`;
-        this.locationSuggestions = [{
-          id: 'coordinates',
-          name: `Koordinat ${label}`,
-          label: 'Gunakan Koordinat Ini',
-          detail: label,
-          ...coordinates,
-        }];
+        this.locationSuggestions = [
+          {
+            id: 'coordinates',
+            name: `Koordinat ${label}`,
+            label: 'Gunakan Koordinat Ini',
+            detail: label,
+            ...coordinates,
+          },
+        ];
         return;
       }
 
       if (this.locationSuggestionsOpen) {
-        locationSearchTimer = setTimeout(() => this.searchLocations(), 400);
+        locationSearchTimer = setTimeout(() => this.searchLocations(), 350);
       }
     },
 
@@ -392,6 +436,7 @@ export function graphApp() {
       this.journeyRequestIds[target] += 1;
       const requestId = this.journeyRequestIds[target];
 
+      clearTimeout(journeySearchTimers[target]);
       if (journeySearchControllers[target]) {
         journeySearchControllers[target].abort();
         delete journeySearchControllers[target];
@@ -404,47 +449,64 @@ export function graphApp() {
           name: `Koordinat ${coordinates.lat.toFixed(5)}, ${coordinates.lng.toFixed(5)}`,
           query: value.trim(),
         };
+        this.persist();
         return;
       }
 
       if (value.trim().length < 3) return;
       this.journeyLoading[target] = true;
-      const controller = new AbortController();
-      journeySearchControllers[target] = controller;
-      fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(value.trim())}&limit=6`, {
-        signal: controller.signal,
-        cache: 'no-store',
-      })
-        .then((response) => {
-          if (!response.ok) throw new Error(`Photon HTTP ${response.status}`);
-          return response.json();
+
+      journeySearchTimers[target] = setTimeout(() => {
+        const controller = new AbortController();
+        journeySearchControllers[target] = controller;
+        fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(value.trim())}&limit=6`, {
+          signal: controller.signal,
+          cache: 'no-store',
         })
-        .then((data) => {
-          if (requestId !== this.journeyRequestIds[target]) return;
-          this.journeySuggestions[target] = (data.features || []).map((feature) => {
-            const [lng, lat] = feature.geometry.coordinates;
-            const properties = feature.properties || {};
-            const name = properties.name || properties.street || properties.city || value.trim();
-            const city = properties.city || properties.district;
-            return {
-              id: `${properties.osm_type || 'place'}-${properties.osm_id || `${lat}-${lng}`}`,
-              name,
-              label: [properties.name, city, properties.state].filter(Boolean).join(', ') || name,
-              detail: [properties.street, city].filter((part, index, parts) => part && parts.indexOf(part) === index && part !== name).join(' · '),
-              lat,
-              lng,
-            };
+          .then((response) => {
+            if (!response.ok) throw new Error(`Photon HTTP ${response.status}`);
+            return response.json();
+          })
+          .then((data) => {
+            if (requestId !== this.journeyRequestIds[target]) return;
+            const results = (data.features || []).map((feature) => {
+              const [lng, lat] = feature.geometry.coordinates;
+              const properties = feature.properties || {};
+              const name = properties.name || properties.street || properties.city || value.trim();
+              const city = properties.city || properties.district;
+              return {
+                id: `${properties.osm_type || 'place'}-${properties.osm_id || `${lat}-${lng}`}`,
+                name,
+                label: [properties.name, city, properties.state].filter(Boolean).join(', ') || name,
+                detail: [properties.street, city]
+                  .filter((part, index, parts) => part && parts.indexOf(part) === index && part !== name)
+                  .join(' · '),
+                lat,
+                lng,
+              };
+            });
+            this.journeySuggestions[target] = results;
+            if (!results.length) {
+              this.journeyErrors[target] = 'Lokasi tidak ditemukan. Coba kata kunci lebih spesifik atau klik di peta.';
+            }
+          })
+          .catch((error) => {
+            if (error.name !== 'AbortError' && requestId === this.journeyRequestIds[target]) {
+              this.journeyErrors[target] = 'Pencarian lokasi gagal. Coba koordinat atau pilih langsung di peta.';
+            }
+          })
+          .finally(() => {
+            if (requestId === this.journeyRequestIds[target]) this.journeyLoading[target] = false;
+            if (journeySearchControllers[target] === controller) delete journeySearchControllers[target];
           });
-        })
-        .catch((error) => {
-          if (error.name !== 'AbortError' && requestId === this.journeyRequestIds[target]) {
-            this.journeyErrors[target] = 'Pencarian lokasi gagal. Coba koordinat atau kata kunci lain.';
-          }
-        })
-        .finally(() => {
-          if (requestId === this.journeyRequestIds[target]) this.journeyLoading[target] = false;
-          if (journeySearchControllers[target] === controller) delete journeySearchControllers[target];
-        });
+      }, 320);
+    },
+
+    chooseFirstJourneySuggestion(target) {
+      const suggestions = this.journeySuggestions[target];
+      if (suggestions && suggestions.length > 0) {
+        this.selectJourneyLocation(target, suggestions[0]);
+      }
     },
 
     selectJourneyLocation(target, location) {
@@ -458,6 +520,34 @@ export function graphApp() {
       };
       this.journeySuggestions[target] = [];
       this.journeyErrors[target] = '';
+      flyTo([location.lat, location.lng], 15);
+      this.persist();
+      this.showToast(`${target === 'origin' ? 'Titik Awal' : 'Titik Akhir'}: ${location.name}`);
+    },
+
+    swapTripLocations() {
+      const prevOrigin = this.tripOrigin;
+      const prevOriginQuery = this.tripOriginQuery;
+      this.tripOrigin = this.tripDestination;
+      this.tripOriginQuery = this.tripDestinationQuery;
+      this.tripDestination = prevOrigin;
+      this.tripDestinationQuery = prevOriginQuery;
+      this.journeySuggestions = { origin: [], destination: [] };
+      this.journeyErrors = { origin: '', destination: '' };
+      this.persist();
+      this.showToast('Posisi Titik Awal & Tujuan ditukar');
+    },
+
+    clearJourneyPoint(target) {
+      if (target === 'origin') {
+        this.tripOrigin = null;
+        this.tripOriginQuery = '';
+      } else {
+        this.tripDestination = null;
+        this.tripDestinationQuery = '';
+      }
+      this.journeySuggestions[target] = [];
+      this.journeyErrors[target] = '';
       this.persist();
     },
 
@@ -465,7 +555,9 @@ export function graphApp() {
       this.mapPickTarget = this.mapPickTarget === target ? null : target;
       if (this.mapPickTarget) {
         if (this.mobileViewport) this.sidebarOpen = false;
-        this.showToast(`Klik peta untuk memilih titik ${this.mapPickTarget === 'origin' ? 'awal' : 'tujuan'}`);
+        this.showToast(
+          `Klik langsung pada peta untuk menentukan ${this.mapPickTarget === 'origin' ? 'Titik Awal (Start)' : 'Titik Akhir (Tujuan)'}`
+        );
       }
     },
 
@@ -475,8 +567,16 @@ export function graphApp() {
     },
 
     async generateFiveRoutes() {
-      if (!this.tripOrigin || !this.tripDestination) return;
-      if (this.routes.some((route) => route.vertices.length) && !window.confirm('Rute yang sudah tersimpan akan diganti. Lanjutkan membuat 5 alternatif?')) return;
+      if (!this.tripOrigin || !this.tripDestination) {
+        this.showToast('Pilih Titik Awal dan Titik Akhir terlebih dahulu.');
+        return;
+      }
+      if (
+        this.routes.some((route) => route.vertices.length) &&
+        !window.confirm('Rute yang sudah tersimpan akan diganti. Lanjutkan membuat 5 alternatif?')
+      ) {
+        return;
+      }
 
       this.generatingRoutes = true;
       try {
@@ -489,7 +589,11 @@ export function graphApp() {
           const graph = strategicRouteGraph(
             candidate,
             { lat: this.tripOrigin.lat, lng: this.tripOrigin.lng, name: this.tripOrigin.name || 'Titik Awal' },
-            { lat: this.tripDestination.lat, lng: this.tripDestination.lng, name: this.tripDestination.name || 'Titik Tujuan' },
+            {
+              lat: this.tripDestination.lat,
+              lng: this.tripDestination.lng,
+              name: this.tripDestination.name || 'Titik Tujuan',
+            },
             () => uid('v')
           );
           return {
@@ -509,9 +613,11 @@ export function graphApp() {
         this.renderActiveLayers();
         this.persist();
         fitToRoute(structuredCloneRoute(this.routes[0]));
-        this.showToast(candidates.length === 5
-          ? 'Lima rute unik berhasil dibuat dan diurutkan'
-          : `${candidates.length} rute unik ditemukan; sisanya tersedia sebagai rute kosong`);
+        this.showToast(
+          candidates.length === 5
+            ? 'Lima rute unik berhasil dibuat dan diurutkan'
+            : `${candidates.length} rute unik ditemukan; sisanya tersedia sebagai rute kosong`
+        );
       } catch (error) {
         this.showToast(error.message || 'Gagal membuat rute otomatis. Coba lagi.');
       } finally {
@@ -545,11 +651,11 @@ export function graphApp() {
 
     // ------------------------------------------------------------- render
     renderActiveLayers() {
-      // Detach everything first, then attach exactly what the current
-      // filter mode calls for. Re-rendering a route's own layers happens
-      // separately in recomputeAndRender(routeId).
       this.routes.forEach((r) => hideRoute(r.id));
-      beginLabelLayout(this.visibleRoutes.map((route) => structuredCloneRoute(route)), this.vertexSize);
+      beginLabelLayout(
+        this.visibleRoutes.map((route) => structuredCloneRoute(route)),
+        this.vertexSize
+      );
       this.visibleRoutes.forEach((r) => {
         renderRoute(
           structuredCloneRoute(r),
@@ -736,6 +842,7 @@ export function graphApp() {
 
     // -------------------------------------------------------- vertex CRUD
     handleMapClick(lat, lng) {
+      // 1. Jika user sedang dalam mode memilih titik awal/akhir dari tab Perjalanan
       if (this.mapPickTarget) {
         const target = this.mapPickTarget;
         const query = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
@@ -747,10 +854,32 @@ export function graphApp() {
           query,
         };
         this.mapPickTarget = null;
+        if (this.mobileViewport) this.sidebarOpen = true;
         this.persist();
-        this.showToast(`${target === 'origin' ? 'Titik awal' : 'Titik tujuan'} dipilih`);
+        this.showToast(`${target === 'origin' ? 'Titik Awal' : 'Titik Akhir'} dipilih dari peta`);
         return;
       }
+
+      // 2. Jika berada di tab 'journey' dan belum klik tombol pin, bantu user langsung mengisi Titik Awal lalu Titik Akhir
+      if (this.sidebarTab === 'journey') {
+        const query = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+        if (!this.tripOrigin) {
+          this.tripOriginQuery = query;
+          this.tripOrigin = { lat, lng, name: 'Titik Awal', query };
+          this.persist();
+          this.showToast('Titik Awal ditetapkan! Klik lagi di peta untuk Titik Akhir.');
+          return;
+        }
+        if (!this.tripDestination) {
+          this.tripDestinationQuery = query;
+          this.tripDestination = { lat, lng, name: 'Titik Akhir', query };
+          this.persist();
+          this.showToast('Titik Akhir ditetapkan! Klik "Buat 5 Alternatif Rute".');
+          return;
+        }
+      }
+
+      // 3. Mode Editor manual: tambahkan simpul ke rute aktif
       if (!this.activeRoute) return;
       this.addVertex(this.activeRoute.id, lat, lng);
     },
@@ -842,16 +971,14 @@ export function graphApp() {
       const toIndex = this.routes.findIndex((r) => r.id === toId);
       if (fromIndex === -1 || toIndex === -1) return;
 
-      // Pindahkan posisi rute di dalam array
       const [movedRoute] = this.routes.splice(fromIndex, 1);
       this.routes.splice(toIndex, 0, movedRoute);
 
-      // Perbarui penomoran otomatis P1, P2, P3... sesuai urutan baru
       this.routes.forEach((route, idx) => {
         route.shortName = `P${idx + 1}`;
       });
 
-      this.saveState();
+      this.persist();
     },
 
     removeVertex(routeId, vertexId) {
@@ -916,7 +1043,7 @@ export function graphApp() {
       if (!vertex) return;
       vertex.labelLat = lat;
       vertex.labelLng = lng;
-      if (Number.isFinite(angle)) vertex.labelAngle = ((angle % 360) + 360) % 360;
+      if (Number.isFinite(angle)) vertex.labelAngle = (((angle % 360) + 360) % 360);
       this.persist();
     },
 
@@ -926,14 +1053,14 @@ export function graphApp() {
       if (!edge) return;
       edge.labelLat = lat;
       edge.labelLng = lng;
-      if (Number.isFinite(angle)) edge.labelAngle = ((angle % 360) + 360) % 360;
+      if (Number.isFinite(angle)) edge.labelAngle = (((angle % 360) + 360) % 360);
       this.persist();
     },
 
     onVertexMarkerClick(routeId, vertexId) {
       this.setActiveRoute(routeId);
+      this.sidebarTab = 'editor';
       this.editingVertexKey = `${routeId}::${vertexId}`;
-      // scroll sidebar row into view
       this.$nextTick(() => {
         const el = document.getElementById(`vertex-row-${vertexId}`);
         if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -943,17 +1070,16 @@ export function graphApp() {
     // ------------------------------------------------- OSRM recomputation
     async recomputeAndRender(routeId) {
       this.persist();
-      this.renderActiveLayers(); // immediate redraw with straight-line fallback geometry
+      this.renderActiveLayers();
       await this.recomputeEdges(routeId);
     },
 
     async recomputeImportedRoutes() {
       this.renderActiveLayers();
-      const routesNeedingEdges = this.routes.filter((route) =>
-        route.vertices.length > 1 && (
-          route.edges.length !== route.vertices.length - 1 ||
-          route.edges.some((edge) => !edge.streetName)
-        )
+      const routesNeedingEdges = this.routes.filter(
+        (route) =>
+          route.vertices.length > 1 &&
+          (route.edges.length !== route.vertices.length - 1 || route.edges.some((edge) => !edge.streetName))
       );
       await Promise.all(routesNeedingEdges.map((route) => this.recomputeAndRender(route.id)));
     },
@@ -1026,12 +1152,14 @@ export function graphApp() {
         pairs.push([baseVertices[i], baseVertices[i + 1]]);
       }
 
-      // Seed immediately with Haversine so the UI never shows stale numbers.
       route.vertices = baseVertices;
       route.edges = pairs.map(([a, b]) => ({
         distanceKm: haversineDistanceKm(a.lat, a.lng, b.lat, b.lng),
         streetName: 'Jalan Penghubung',
-        geometry: [[a.lat, a.lng], [b.lat, b.lng]],
+        geometry: [
+          [a.lat, a.lng],
+          [b.lat, b.lng],
+        ],
         fallback: true,
         labelLat: null,
         labelLng: null,
@@ -1042,57 +1170,55 @@ export function graphApp() {
         ...savedLabelPositions.get(`${a.id}::${b.id}::0`),
       }));
 
-      const results = await Promise.all(
-        pairs.map(([a, b]) => fetchOsrmEdge(a.lat, a.lng, b.lat, b.lng))
-      );
+      try {
+        const results = await Promise.all(pairs.map(([a, b]) => fetchOsrmEdge(a.lat, a.lng, b.lat, b.lng)));
 
-      if (!isCurrentRequest(routeId, version)) return; // a newer edit superseded this fetch
+        if (!isCurrentRequest(routeId, version)) return;
 
-      const expandedVertices = baseVertices.length ? [baseVertices[0]] : [];
-      const expandedEdges = [];
-      results.forEach((result, pairIndex) => {
-        const [from, to] = pairs[pairIndex];
-        const graph = strategicRouteGraph(
-          result,
-          { ...from },
-          { ...to },
-          () => uid('v')
-        );
-        const intermediateVertices = graph.vertices.slice(1, -1).map((vertex, index) => {
-          const vertexId = `auto-${from.id}-${to.id}-${index}`;
-          const oldVertex = previousAutoVertices.get(vertexId);
-          return {
-            ...vertex,
-            id: vertexId,
-            name: oldVertex?.name || vertex.name,
-            autoGenerated: true,
-            routeWaypoint: false,
-            ...(Number.isFinite(oldVertex?.labelLat) ? { labelLat: oldVertex.labelLat } : {}),
-            ...(Number.isFinite(oldVertex?.labelLng) ? { labelLng: oldVertex.labelLng } : {}),
-          };
-        });
-        graph.edges.forEach((edge, edgeIndex) => {
-          const edgeKey = `${from.id}::${to.id}::${edgeIndex}`;
-          expandedEdges.push({
-            ...edge,
-            sourceFromVertexId: from.id,
-            sourceToVertexId: to.id,
-            stepIndex: edgeIndex,
-            labelLat: null,
-            labelLng: null,
-            labelAngle: null,
-            ...savedLabelPositions.get(edgeKey),
+        const expandedVertices = baseVertices.length ? [baseVertices[0]] : [];
+        const expandedEdges = [];
+        results.forEach((result, pairIndex) => {
+          const [from, to] = pairs[pairIndex];
+          const graph = strategicRouteGraph(result, { ...from }, { ...to }, () => uid('v'));
+          const intermediateVertices = graph.vertices.slice(1, -1).map((vertex, index) => {
+            const vertexId = `auto-${from.id}-${to.id}-${index}`;
+            const oldVertex = previousAutoVertices.get(vertexId);
+            return {
+              ...vertex,
+              id: vertexId,
+              name: oldVertex?.name || vertex.name,
+              autoGenerated: true,
+              routeWaypoint: false,
+              ...(Number.isFinite(oldVertex?.labelLat) ? { labelLat: oldVertex.labelLat } : {}),
+              ...(Number.isFinite(oldVertex?.labelLng) ? { labelLng: oldVertex.labelLng } : {}),
+            };
           });
+          graph.edges.forEach((edge, edgeIndex) => {
+            const edgeKey = `${from.id}::${to.id}::${edgeIndex}`;
+            expandedEdges.push({
+              ...edge,
+              sourceFromVertexId: from.id,
+              sourceToVertexId: to.id,
+              stepIndex: edgeIndex,
+              labelLat: null,
+              labelLng: null,
+              labelAngle: null,
+              ...savedLabelPositions.get(edgeKey),
+            });
+          });
+          expandedVertices.push(...intermediateVertices);
+          expandedVertices.push(to);
         });
-        expandedVertices.push(...intermediateVertices);
-        expandedVertices.push(to);
-      });
 
-      route.vertices = expandedVertices;
-      route.edges = expandedEdges;
-      route.loading = false;
-      this.renderActiveLayers();
-      this.persist();
+        route.vertices = expandedVertices;
+        route.edges = expandedEdges;
+      } finally {
+        if (isCurrentRequest(routeId, version)) {
+          route.loading = false;
+          this.renderActiveLayers();
+          this.persist();
+        }
+      }
     },
 
     // ---------------------------------------------------------------- preset
@@ -1140,22 +1266,45 @@ export function graphApp() {
 
     async downloadMapPng() {
       if (this.mapExporting) return;
+
       this.mapExporting = true;
+
       try {
+        // Ambil bearing aktual dari leaflet-rotate.
+        const liveBearing = getMapBearing();
+
+        // Sinkronkan state Alpine.
+        this.mapBearing = liveBearing;
+
         const image = await exportMapPng(
-          this.activeRoute ? structuredCloneRoute(this.activeRoute) : null,
-          (msg) => this.showToast(msg)
-        );        
+          this.activeRoute
+            ? structuredCloneRoute(this.activeRoute)
+            : null,
+          (msg) => this.showToast(msg),
+          liveBearing
+        );
+
         const link = document.createElement('a');
+
         link.href = image;
-        link.download = `graphroute-peta-a4-${new Date().toISOString().slice(0, 10)}.png`;
+        link.download = `graphroute-peta-a4-${new Date()
+          .toISOString()
+          .slice(0, 10)}.png`;
+
         document.body.appendChild(link);
         link.click();
         link.remove();
+
         this.showToast('Peta A4 berhasil diunduh');
       } catch (error) {
-        console.error('GraphRoute Studio: gagal mengekspor peta.', error);
-        this.showToast('Ekspor peta gagal. Coba gunakan Tile Light.');
+        console.error(
+          'GraphRoute Studio: gagal mengekspor peta.',
+          error
+        );
+
+        this.showToast(
+          'Ekspor peta gagal. Coba gunakan Tile Light.'
+        );
       } finally {
         this.mapExporting = false;
       }
@@ -1180,24 +1329,29 @@ export function graphApp() {
           ...blankRoute(i + 1),
           ...r,
           id: r.id || uid('route'),
-          vertices: Array.isArray(r.vertices) ? r.vertices.map((v) => ({
-            ...v,
-            id: v.id || uid('v'),
-            labelLat: Number.isFinite(v.labelLat) ? v.labelLat : null,
-            labelLng: Number.isFinite(v.labelLng) ? v.labelLng : null,
-            labelAngle: Number.isFinite(v.labelAngle) ? v.labelAngle : 0,
-          })) : [],
-          edges: Array.isArray(r.edges) ? r.edges.map((edge) => ({
-            ...edge,
-            labelLat: Number.isFinite(edge.labelLat) ? edge.labelLat : null,
-            labelLng: Number.isFinite(edge.labelLng) ? edge.labelLng : null,
-            labelAngle: Number.isFinite(edge.labelAngle) ? edge.labelAngle : null,
-          })) : [],
+          vertices: Array.isArray(r.vertices)
+            ? r.vertices.map((v) => ({
+                ...v,
+                id: v.id || uid('v'),
+                labelLat: Number.isFinite(v.labelLat) ? v.labelLat : null,
+                labelLng: Number.isFinite(v.labelLng) ? v.labelLng : null,
+                labelAngle: Number.isFinite(v.labelAngle) ? v.labelAngle : 0,
+              }))
+            : [],
+          edges: Array.isArray(r.edges)
+            ? r.edges.map((edge) => ({
+                ...edge,
+                labelLat: Number.isFinite(edge.labelLat) ? edge.labelLat : null,
+                labelLng: Number.isFinite(edge.labelLng) ? edge.labelLng : null,
+                labelAngle: Number.isFinite(edge.labelAngle) ? edge.labelAngle : null,
+              }))
+            : [],
           color: r.color || ROUTE_PALETTE[i % ROUTE_PALETTE.length],
         }));
-        this.activeRouteId = parsed.activeRouteId && this.routes.some((r) => r.id === parsed.activeRouteId)
-          ? parsed.activeRouteId
-          : this.routes[0]?.id || null;
+        this.activeRouteId =
+          parsed.activeRouteId && this.routes.some((r) => r.id === parsed.activeRouteId)
+            ? parsed.activeRouteId
+            : this.routes[0]?.id || null;
         this.filterMode = parsed.filterMode === 'all' ? 'all' : 'single';
         this.showVertexNames = parsed.showVertexNames !== false;
         this.tripOrigin = parsed.tripOrigin || this.tripOrigin;
@@ -1208,9 +1362,13 @@ export function graphApp() {
           this.mapStyle = parsed.mapStyle;
           setMapStyle(this.mapStyle);
         }
-        this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode) ? parsed.edgeLabelMode : this.edgeLabelMode;
-        if (Number.isFinite(Number(parsed.vertexLabelSize))) this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize)));
-        if (Number.isFinite(Number(parsed.edgeLabelSize))) this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize)));
+        this.edgeLabelMode = ['street', 'weight', 'both', 'hidden'].includes(parsed.edgeLabelMode)
+          ? parsed.edgeLabelMode
+          : this.edgeLabelMode;
+        if (Number.isFinite(Number(parsed.vertexLabelSize)))
+          this.vertexLabelSize = Math.min(13, Math.max(7, Number(parsed.vertexLabelSize)));
+        if (Number.isFinite(Number(parsed.edgeLabelSize)))
+          this.edgeLabelSize = Math.min(13, Math.max(7, Number(parsed.edgeLabelSize)));
 
         await this.recomputeImportedRoutes();
         this.persist();
@@ -1236,7 +1394,7 @@ export function graphApp() {
       try {
         await navigator.clipboard.writeText(this.fullNotationText);
         this.showToast(`Tabel ${this.notationView === 'latex' ? 'LaTeX' : 'Markdown'} disalin ke clipboard`);
-      } catch (err) {
+      } catch {
         this.showToast('Gagal menyalin — salin manual dari kotak teks');
       }
     },
@@ -1249,10 +1407,36 @@ export function graphApp() {
       this.renderActiveLayers();
       this.persist();
     },
+
+    setMapBearing(degrees) {
+      const normalized = (((Number(degrees) || 0) % 360) + 360) % 360;
+      this.mapBearing = normalized;
+      setMapBearing(normalized);
+      clearTimeout(this._bearingRenderTimer);
+      this._bearingRenderTimer = setTimeout(() => {
+        this.renderActiveLayers();
+      }, 120);
+      this.persist();
+    },
+
+    resetMapBearing() {
+      clearTimeout(this._bearingRenderTimer);
+      this.mapBearing = 0;
+      resetMapBearing();
+      setTimeout(() => {
+        this.renderActiveLayers();
+      }, 280);
+      this.persist();
+    },
+
+    setSidebarTab(tab) {
+      if (!['journey', 'editor'].includes(tab)) return;
+      this.sidebarTab = tab;
+      this.persist();
+    },
   };
 }
 
-/** Deep, plain-object clone of a route — strips any Alpine Proxy wrapper. */
 function structuredCloneRoute(route) {
   return {
     id: route.id,

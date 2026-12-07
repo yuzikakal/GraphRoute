@@ -71,5 +71,23 @@
       </svg>
       <span x-text="mapExporting ? 'Menyiapkan PNG…' : 'Download Peta A4 (PNG)'"></span>
     </button>
+
+    <div class="flex items-center gap-2 rounded-lg border border-navy-600 px-2 py-1.5">
+      <svg viewBox="0 0 24 24" class="h-3.5 w-3.5 shrink-0 text-accent-cyan" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="12" cy="12" r="8" /><path d="M12 4l2.2 7.8L12 20l-2.2-8.2L12 4Z" fill="currentColor" stroke="none"/><path d="M12 4v16" stroke-linecap="round"/>
+      </svg>
+      <input
+        type="range"
+        min="0"
+        max="360"
+        step="1"
+        :value="mapBearing"
+        @input="setMapBearing($event.target.value)"
+        class="w-24 accent-cyan-400"
+        aria-label="Rotasi peta 360 derajat"
+      />
+      <span class="w-10 text-right font-mono text-[10px] text-slate-300" x-text="Math.round(mapBearing) + '°'"></span>
+      <button type="button" @click="resetMapBearing()" class="rounded px-1.5 py-1 text-[9px] font-bold text-slate-400 hover:bg-navy-700 hover:text-accent-cyan" title="Kembalikan orientasi ke utara">Utara</button>
+    </div>
   </div>
 </div>

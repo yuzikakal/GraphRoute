@@ -18,7 +18,12 @@ import MapStatus from "../components/MapStatus.astro";
     <!-- ================================================================ -->
     <SidebarFrame>
       <div class="min-h-0 flex-1 overflow-y-auto scroll-thin px-5 py-4 pb-16 md:pb-4 space-y-5">
-        <section class="rounded-lg border border-navy-700 bg-navy-850/80 p-3.5">
+        <div class="grid grid-cols-2 gap-1 rounded-lg border border-navy-700 bg-navy-900 p-1" role="tablist" aria-label="Tab sidebar">
+          <button type="button" role="tab" :aria-selected="sidebarTab === 'journey'" @click="setSidebarTab('journey')" :class="sidebarTab === 'journey' ? 'bg-accent-cyan/15 text-accent-cyan' : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'" class="rounded-md px-2 py-2 text-[11px] font-bold transition-colors">Perjalanan</button>
+          <button type="button" role="tab" :aria-selected="sidebarTab === 'editor'" @click="setSidebarTab('editor')" :class="sidebarTab === 'editor' ? 'bg-accent-cyan/15 text-accent-cyan' : 'text-slate-400 hover:bg-navy-800 hover:text-slate-200'" class="rounded-md px-2 py-2 text-[11px] font-bold transition-colors">Rute & Editor</button>
+        </div>
+
+        <section x-show="sidebarTab === 'journey'" x-cloak class="rounded-lg border border-navy-700 bg-navy-850/80 p-3.5">
           <div class="flex items-center justify-between gap-3">
             <h2 class="text-xs font-bold text-slate-100">Setup Perjalanan (Asal → Tujuan)</h2>
             <button type="button" @click="tripSetupOpen = !tripSetupOpen" class="rounded p-1 text-slate-400 hover:bg-navy-700 hover:text-slate-100" :aria-expanded="tripSetupOpen" aria-label="Buka atau tutup setup perjalanan">
@@ -70,6 +75,8 @@ import MapStatus from "../components/MapStatus.astro";
 
         <!-- Location search -->
         <section
+          x-show="sidebarTab === 'editor'"
+          x-cloak
           class="relative z-30"
           @click.outside="locationSuggestionsOpen = false"
         >
@@ -180,7 +187,7 @@ import MapStatus from "../components/MapStatus.astro";
         </section>
 
         <!-- Route manager -->
-        <section>
+        <section x-show="sidebarTab === 'editor'" x-cloak>
           <div class="flex items-center justify-between mb-2">
             <h2 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Manajemen Rute
@@ -357,7 +364,7 @@ import MapStatus from "../components/MapStatus.astro";
         </section>
 
         <!-- Vertex table for active route -->
-        <section x-show="activeRoute" x-cloak>
+        <section x-show="sidebarTab === 'editor' && activeRoute" x-cloak>
           <div class="flex items-center justify-between mb-2">
             <h2 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
               Simpul (V) —{" "}
