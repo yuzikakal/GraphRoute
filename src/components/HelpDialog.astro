@@ -1,0 +1,46 @@
+<div x-show="helpOpen" x-cloak x-transition.opacity @keydown.escape.window="helpOpen = false" @click.self="helpOpen = false" class="fixed inset-0 z-[1300] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" role="presentation">
+  <section role="dialog" aria-modal="true" aria-labelledby="help-title" class="max-h-[min(90dvh,720px)] w-full max-w-xl overflow-hidden rounded-xl border border-navy-600 bg-navy-900 shadow-panel">
+    <header class="flex items-start justify-between gap-4 border-b border-navy-700 px-5 py-4">
+      <div>
+        <p class="text-[10px] font-bold uppercase tracking-widest text-accent-cyan">GraphRoute Studio</p>
+        <h2 id="help-title" class="mt-1 text-lg font-bold text-slate-100">Panduan penggunaan</h2>
+        <p class="mt-1 text-xs text-slate-400">Alur singkat dari menentukan lokasi sampai mengekspor peta.</p>
+      </div>
+      <button type="button" @click="helpOpen = false" class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-navy-800 hover:text-white" aria-label="Tutup panduan">×</button>
+    </header>
+    <div class="scroll-thin max-h-[calc(min(90dvh,720px)-148px)] space-y-5 overflow-y-auto px-5 py-4 text-xs leading-relaxed text-slate-300">
+      <section>
+        <h3 class="mb-2 font-bold text-white">Buat perjalanan</h3>
+        <ol class="list-inside list-decimal space-y-1.5 text-slate-400">
+          <li>Di tab <strong class="text-slate-200">Perjalanan</strong>, cari titik awal dan tujuan atau tempel koordinat latitude, longitude.</li>
+          <li>Gunakan tombol pin untuk memilih titik langsung di peta.</li>
+          <li>Pilih <strong class="text-slate-200">Buat 5 Rute Otomatis</strong> untuk membandingkan alternatif jalan.</li>
+        </ol>
+      </section>
+      <section>
+        <h3 class="mb-2 font-bold text-white">Edit graf</h3>
+        <ul class="list-inside list-disc space-y-1.5 text-slate-400">
+          <li>Di tab <strong class="text-slate-200">Rute &amp; Editor</strong>, pilih rute untuk mengeditnya. Klik peta untuk menambah simpul dan seret marker untuk memindahkannya.</li>
+          <li>Ubah nama atau koordinat dari daftar simpul. Jarak sisi dan nama jalan diperbarui saat data rute tersedia.</li>
+          <li>Tambah, duplikat, susun ulang, atau hapus rute lewat panel Manajemen Rute.</li>
+        </ul>
+      </section>
+      <section>
+        <h3 class="mb-2 font-bold text-white">Atur tampilan peta</h3>
+        <ul class="list-inside list-disc space-y-1.5 text-slate-400">
+          <li><strong class="text-slate-200">Fokus 1 Rute</strong> menampilkan rute terpilih; <strong class="text-slate-200">Bandingkan Semua</strong> menampilkan semua rute.</li>
+          <li>Pilih peta gelap atau <strong class="text-slate-200">Light (Cetak)</strong>, atur label, lalu putar peta dengan slider. Tombol <strong class="text-slate-200">Utara</strong> mengembalikan orientasi.</li>
+          <li><strong class="text-slate-200">Sesuaikan Tampilan</strong> memusatkan peta pada rute aktif. Clean Mode menyembunyikan panel untuk melihat peta lebih luas.</li>
+        </ul>
+      </section>
+      <section>
+        <h3 class="mb-2 font-bold text-white">Simpan dan ekspor</h3>
+        <p class="text-slate-400">Unduh PNG A4 untuk menyimpan tampilan peta. Data konfigurasi dapat dicadangkan atau dipulihkan melalui Export JSON dan Import JSON.</p>
+      </section>
+      <p class="border-l-2 border-amber-400/70 pl-3 text-slate-500">Jika rute memakai garis fallback, layanan perutean jalan mungkin tidak tersedia; jarak ditaksir dari garis lurus.</p>
+    </div>
+    <footer class="flex justify-end border-t border-navy-700 px-5 py-3">
+      <button type="button" @click="helpOpen = false" class="rounded-md bg-accent-cyan px-4 py-2 text-xs font-bold text-navy-950 hover:bg-cyan-300">Mengerti</button>
+    </footer>
+  </section>
+</div>

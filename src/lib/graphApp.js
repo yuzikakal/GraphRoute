@@ -123,6 +123,8 @@ export function graphApp() {
     mapExporting: false,
     cleanMode: false,
     mobileViewport: false,
+    mobileNoticeOpen: false,
+    helpOpen: false,
     sidebarOpen: true,
     toast: null,
     editingVertexKey: null,
@@ -192,8 +194,13 @@ export function graphApp() {
 
     // ------------------------------------------------------------------ init
     init() {
+      let firstViewportSync = true;
       const syncViewport = () => {
         const mobile = window.matchMedia('(max-width: 767px)').matches;
+        if (firstViewportSync) {
+          this.mobileNoticeOpen = mobile;
+          firstViewportSync = false;
+        }
         if (mobile !== this.mobileViewport) {
           this.mobileViewport = mobile;
           this.sidebarOpen = !mobile;
@@ -326,22 +333,7 @@ export function graphApp() {
     },
 
     showGuide() {
-      window.alert(
-        [
-          '📖 PANDUAN SINGKAT GRAPHROUTE STUDIO',
-          '',
-          '1. TENTUKAN TITIK AWAL & AKHIR (TAB PERJALANAN)',
-          '   • Ketik nama lokasi lalu pilih saran dari daftar, tempel koordinat (lat, lng), atau klik tombol pin lalu klik langsung pada peta.',
-          '   • Gunakan tombol tukar (⇅) untuk membalik titik awal & tujuan.',
-          '',
-          '2. EDIT MANUAL SIMPUL (TAB EDITOR)',
-          '   • Klik di peta pada tab Editor untuk menambah simpul (V1, V2, ...).',
-          '   • Geser pin di peta untuk menyesuaikan lokasi; jarak jalan otomatis dihitung ulang.',
-          '',
-          '3. SCREENSHOT LAPORAN BERSIH',
-          '   • Pilih [Fokus 1 Rute], [Light (Cetak)], lalu [Clean Mode] atau [Unduh Peta A4].',
-        ].join('\n')
-      );
+      this.helpOpen = true;
     },
 
     onLocationInput(value) {
