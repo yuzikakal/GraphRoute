@@ -1,19 +1,20 @@
-# Build a single, fully static binary that serves the built Astro site.
-#   make build              -> linux/amd64 (servertunnel)
-#   make build GOARCH=arm64 -> e.g. Orange Pi
-GOOS ?= linux
-GOARCH ?= amd64
+# Build a single self-contained binary that serves the static site.
+#   make build                                  -> native target
+#   make build BUN_TARGET=bun-linux-x64-musl    -> Alpine (servertunnel)
+BUN_TARGET ?=
 BIN := build/graphroute
 
-.PHONY: build site clean
+.PHONY: build site embed clean
 
-build: site
-	rm -rf server/dist && cp -r dist server/dist
+build: embed
 	mkdir -p build
-	cd server && CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go build -trimpath -ldflags="-s -w" -o ../$(BIN) .
+	bun build --compile --minify $(if $(BUN_TARGET),--target=$(BUN_TARGET)) server/main.ts --outfile $(BIN)
 
 site:
 	npm run build
 
+embed: site
+	node scripts/gen-embed.mjs
+
 clean:
-	rm -rf build dist server/dist
+	rm -rf build dist server/assets.gen.ts
