@@ -30,6 +30,7 @@ import { toPng } from 'html-to-image';
  *   vertexLabelLayers: Record<string, import('leaflet').LayerGroup>,
  *   polylineLayers: Record<string, import('leaflet').LayerGroup>,
  *   edgeLabelLayers: Record<string, import('leaflet').LayerGroup>,
+ *   leaderLineLayers: Record<string, import('leaflet').LayerGroup>,
  *   markerIndex: Record<string, import('leaflet').Marker>,
  *   requestVersion: Record<string, number>,
  * }}
@@ -45,10 +46,15 @@ export const registry = {
   polylineLayers: {},
   // one LayerGroup per route id, each holding that route's edge distance labels
   edgeLabelLayers: {},
+  leaderLineLayers: {},
   // flat index: markerId -> L.Marker, for quick lookup on drag events
   markerIndex: {},
   // per-route counter used to discard stale async OSRM responses
   requestVersion: {},
+  occupiedLabelBoxes: [],
+  vertexCollisionBoxes: [],
+  pendingLabelLayout: [],
+  fontLayoutScheduled: false,
 };
 
 // Tile Terang (OpenStreetMap standar - bersih & jelas untuk cetak laporan)
@@ -140,12 +146,15 @@ function ensureRouteLayers(routeId) {
   if (!registry.vertexLabelLayers[routeId]) {
     registry.vertexLabelLayers[routeId] = L.layerGroup();
   }
+  if (!registry.leaderLineLayers[routeId]) {
+    registry.leaderLineLayers[routeId] = L.layerGroup();
+  }
 }
 
 /** Remove every layer belonging to a route from both the map and the registry. */
 export function destroyRouteLayers(routeId) {
   const { map } = registry;
-  [registry.markerLayers, registry.vertexLabelLayers, registry.polylineLayers, registry.edgeLabelLayers].forEach((bucket) => {
+  [registry.markerLayers, registry.vertexLabelLayers, registry.polylineLayers, registry.edgeLabelLayers, registry.leaderLineLayers].forEach((bucket) => {
     const layer = bucket[routeId];
     if (layer) {
       if (map && map.hasLayer(layer)) map.removeLayer(layer);
@@ -212,10 +221,20 @@ function labelPosition(map, lat, lng, offset) {
 
 function labelIcon(content, className, fontSize, color, angle = 0) {
   const element = document.createElement('span');
-  element.className = className;
-  element.textContent = content;
+  element.className = `${className} gr-rotatable-label`;
   element.style.fontSize = `${fontSize}px`;
   element.style.setProperty('--edge-color', color);
+  element.dataset.angle = String(angle);
+
+  const text = document.createElement('span');
+  text.className = 'gr-label-text';
+  text.textContent = content;
+  element.appendChild(text);
+
+  const controls = document.createElement('span');
+  controls.className = 'gr-label-rotate-controls';
+  controls.innerHTML = '<button type="button" class="gr-label-rotate-handle" aria-label="Putar label" title="Seret untuk memutar label">↻</button><span class="gr-label-angle" aria-live="polite"></span>';
+  element.appendChild(controls);
   element.style.transform = `translate(-50%, -50%) rotate(${angle}deg)`;
   return L.divIcon({
     className: 'gr-map-label-anchor',
@@ -223,6 +242,170 @@ function labelIcon(content, className, fontSize, color, angle = 0) {
     iconSize: [1, 1],
     iconAnchor: [0, 0],
   });
+}
+
+function boxesIntersect(first, second, padding = 3) {
+  return first.left < second.right + padding && first.right + padding > second.left &&
+    first.top < second.bottom + padding && first.bottom + padding > second.top;
+}
+
+function measureLabelBox(text, className, fontSize, angle, point) {
+  const widthFactor = className === 'gr-edge-label' ? 0.62 : 0.56;
+  const maxWidth = className === 'gr-edge-label' ? 230 : 160;
+  const width = Math.min(maxWidth, Math.max(20, text.length * fontSize * widthFactor + 12));
+  const height = fontSize * 1.3 + (className === 'gr-edge-label' ? 4 : 6);
+  const radians = (angle * Math.PI) / 180;
+  const rotatedWidth = Math.abs(width * Math.cos(radians)) + Math.abs(height * Math.sin(radians));
+  const rotatedHeight = Math.abs(width * Math.sin(radians)) + Math.abs(height * Math.cos(radians));
+  return {
+    left: point.x - rotatedWidth / 2,
+    right: point.x + rotatedWidth / 2,
+    top: point.y - rotatedHeight / 2,
+    bottom: point.y + rotatedHeight / 2,
+  };
+}
+
+function findLabelPosition(map, anchor, basePosition, descriptor) {
+  const basePoint = map.latLngToLayerPoint(basePosition);
+  const candidates = [[0, 0]];
+  const directions = [
+    [1, -1], [1, 1], [-1, 0], [0, -1], [-1, -1], [1, 0], [0, 1], [-1, 1],
+  ];
+  [28, 44, 60, 78, 98, 122].forEach((radius) => {
+    directions.forEach(([dx, dy]) => {
+      const length = Math.hypot(dx, dy) || 1;
+      candidates.push([(dx / length) * radius, (dy / length) * radius]);
+    });
+  });
+
+  for (const [dx, dy] of candidates) {
+    const point = L.point(basePoint.x + dx, basePoint.y + dy);
+    const box = measureLabelBox(descriptor.text, descriptor.className, descriptor.fontSize, descriptor.angle, point);
+    if (!registry.occupiedLabelBoxes.some((occupied) => boxesIntersect(box, occupied))) {
+      registry.occupiedLabelBoxes.push(box);
+      return {
+        position: map.layerPointToLatLng(point),
+        displaced: Math.hypot(point.x - basePoint.x, point.y - basePoint.y) > 2,
+      };
+    }
+  }
+
+  const fallbackPoint = L.point(basePoint.x + 122, basePoint.y - 122);
+  const fallbackBox = measureLabelBox(descriptor.text, descriptor.className, descriptor.fontSize, descriptor.angle, fallbackPoint);
+  registry.occupiedLabelBoxes.push(fallbackBox);
+  return { position: map.layerPointToLatLng(fallbackPoint), displaced: true };
+}
+
+function startLabelRotation(marker, labelElement, onAngleChange) {
+  const handle = labelElement.querySelector('.gr-label-rotate-handle');
+  const angleReadout = labelElement.querySelector('.gr-label-angle');
+  if (!handle) return;
+
+  L.DomEvent.disableClickPropagation(handle);
+  L.DomEvent.disableScrollPropagation(handle);
+  handle.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const icon = marker.getElement();
+    const bounds = icon.getBoundingClientRect();
+    const centerX = bounds.left + bounds.width / 2;
+    const centerY = bounds.top + bounds.height / 2;
+    const initialAngle = Number(labelElement.dataset.angle || 0);
+    const startPointerAngle = (Math.atan2(event.clientY - centerY, event.clientX - centerX) * 180) / Math.PI;
+    try {
+      handle.setPointerCapture(event.pointerId);
+    } catch (error) {
+      handle.dataset.pointerCaptureUnavailable = 'true';
+    }
+    const onPointerMove = (moveEvent) => {
+      const pointerAngle = (Math.atan2(moveEvent.clientY - centerY, moveEvent.clientX - centerX) * 180) / Math.PI;
+      const angle = ((initialAngle + pointerAngle - startPointerAngle) % 360 + 360) % 360;
+      labelElement.dataset.angle = String(angle);
+      labelElement.style.transform = `translate(-50%, -50%) rotate(${angle}deg)`;
+      if (angleReadout) angleReadout.textContent = `${Math.round(angle)}°`;
+    };
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      onAngleChange(Number(labelElement.dataset.angle || 0));
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  });
+}
+
+/** Reserve the visible graph vertices before laying out any label markers. */
+export function beginLabelLayout(routes, vertexSize = 32) {
+  const { map } = registry;
+  registry.occupiedLabelBoxes = [];
+  registry.vertexCollisionBoxes = [];
+  registry.pendingLabelLayout = [];
+  if (!map) return;
+  const containerRect = map.getContainer().getBoundingClientRect();
+  routes.forEach((route) => route.vertices.forEach((vertex) => {
+    const point = map.latLngToContainerPoint([vertex.lat, vertex.lng]);
+    const half = vertexSize / 2 + 3;
+    registry.vertexCollisionBoxes.push({
+      left: point.x + containerRect.left - half,
+      right: point.x + containerRect.left + half,
+      top: point.y + containerRect.top - half,
+      bottom: point.y + containerRect.top + half,
+    });
+  }));
+  registry.occupiedLabelBoxes = [];
+}
+
+/** Correct estimated positions using the actual rotated Leaflet DOM boxes. */
+export function completeLabelLayout(scheduleFontPass = true) {
+  const { map } = registry;
+  if (!map) return;
+  const pending = registry.pendingLabelLayout.slice();
+  registry.occupiedLabelBoxes = registry.vertexCollisionBoxes.slice();
+
+  pending.forEach((entry) => {
+    const element = entry.marker.getElement()?.querySelector('.gr-rotatable-label');
+    if (!element) return;
+    const initial = element.getBoundingClientRect();
+    let box = { left: initial.left, right: initial.right, top: initial.top, bottom: initial.bottom };
+    if (!entry.savedPosition && registry.occupiedLabelBoxes.some((occupied) => boxesIntersect(box, occupied))) {
+      const containerRect = map.getContainer().getBoundingClientRect();
+      const initialPoint = map.latLngToLayerPoint(entry.marker.getLatLng());
+      const directions = [[1, -1], [1, 1], [-1, 0], [0, -1], [-1, -1], [1, 0], [0, 1], [-1, 1]];
+      let found = false;
+      for (const radius of [24, 38, 54, 72, 94, 120, 150, 182, 218, 258, 302, 350, 400]) {
+        for (const [dx, dy] of directions) {
+          const length = Math.hypot(dx, dy) || 1;
+          const point = L.point(initialPoint.x + (dx / length) * radius, initialPoint.y + (dy / length) * radius);
+          const containerPoint = map.layerPointToContainerPoint(point);
+          const screenX = containerPoint.x + containerRect.left;
+          const screenY = containerPoint.y + containerRect.top;
+          const candidate = {
+            left: screenX - initial.width / 2,
+            right: screenX + initial.width / 2,
+            top: screenY - initial.height / 2,
+            bottom: screenY + initial.height / 2,
+          };
+          if (registry.occupiedLabelBoxes.some((occupied) => boxesIntersect(candidate, occupied))) continue;
+          entry.marker.setLatLng(map.layerPointToLatLng(point));
+          entry.syncLeader(entry.marker.getLatLng(), true);
+          box = candidate;
+          found = true;
+          break;
+        }
+        if (found) break;
+      }
+    }
+    registry.occupiedLabelBoxes.push(box);
+  });
+  if (scheduleFontPass && document.fonts?.ready && !registry.fontLayoutScheduled) {
+    registry.fontLayoutScheduled = true;
+    document.fonts.ready.then(() => {
+      registry.fontLayoutScheduled = false;
+      completeLabelLayout(false);
+    });
+  }
 }
 
 /**
@@ -247,6 +430,8 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
   const vertexLabelLayer = registry.vertexLabelLayers[route.id];
   const polylineLayer = registry.polylineLayers[route.id];
   const edgeLabelLayer = registry.edgeLabelLayers[route.id];
+  const leaderLineLayer = registry.leaderLineLayers[route.id];
+  const labels = [];
 
   route.vertices.forEach((vertex, index) => {
     const label = `V${index + 1}`;
@@ -267,21 +452,21 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
 
     if (showVertexNames) {
       const offset = vertexLabelOffset(map, route.vertices, index, vertexSize);
-      const position = Number.isFinite(vertex.labelLat) && Number.isFinite(vertex.labelLng)
-        ? L.latLng(vertex.labelLat, vertex.labelLng)
-        : labelPosition(map, vertex.lat, vertex.lng, offset);
-      const labelMarker = L.marker(position, {
-        icon: labelIcon(vertex.name || label, 'gr-vertex-name-label', vertexLabelSize, route.color),
-        draggable: true,
-        keyboard: false,
-        riseOnHover: true,
-        zIndexOffset: 1000,
+      labels.push({
+        kind: 'vertex',
+        id: vertex.id,
+        index,
+        text: vertex.name || label,
+        className: 'gr-vertex-name-label',
+        fontSize: vertexLabelSize,
+        anchor: L.latLng(vertex.lat, vertex.lng),
+        basePosition: labelPosition(map, vertex.lat, vertex.lng, offset),
+        savedPosition: Number.isFinite(vertex.labelLat) && Number.isFinite(vertex.labelLng),
+        position: Number.isFinite(vertex.labelLat) && Number.isFinite(vertex.labelLng)
+          ? L.latLng(vertex.labelLat, vertex.labelLng)
+          : null,
+        angle: Number.isFinite(vertex.labelAngle) ? vertex.labelAngle : 0,
       });
-      labelMarker.on('dragend', (e) => {
-        const pos = e.target.getLatLng();
-        onVertexLabelDragEnd(route.id, vertex.id, pos.lat, pos.lng);
-      });
-      labelMarker.addTo(vertexLabelLayer);
     }
   });
 
@@ -309,9 +494,7 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
     const endPoint = map.latLngToLayerPoint(latlngs[Math.min(latlngs.length - 1, midIndex + 1)]);
     const dx = endPoint.x - startPoint.x;
     const dy = endPoint.y - startPoint.y;
-    let angle = (Math.atan2(dy, dx) * 180) / Math.PI;
-    if (angle > 90) angle -= 180;
-    if (angle < -90) angle += 180;
+    const angle = ((Math.atan2(dy, dx) * 180) / Math.PI + 360) % 360;
     if (edgeLabelMode !== 'hidden') {
       const streetName = (edge.streetName || 'Jalan Penghubung').replace(/^Jalan\b/i, 'Jl.');
       const distance = `${edge.distanceKm.toFixed(2)} km`;
@@ -326,22 +509,99 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
         latlngs[midIndex][1],
         edgeLabelOffset(map, latlngs, midIndex, 18, index % 2 === 0 ? 1 : -1)
       );
-      const position = Number.isFinite(edge.labelLat) && Number.isFinite(edge.labelLng)
-        ? L.latLng(edge.labelLat, edge.labelLng)
-        : defaultPosition;
-      const edgeLabelMarker = L.marker(position, {
-        icon: labelIcon(labelText, 'gr-edge-label', edgeLabelSize, route.color, angle),
-        draggable: true,
-        keyboard: false,
-        riseOnHover: true,
-        zIndexOffset: 1000,
+      labels.push({
+        kind: 'edge',
+        id: index,
+        index,
+        text: labelText,
+        className: 'gr-edge-label',
+        fontSize: edgeLabelSize,
+        anchor: L.latLng(latlngs[midIndex][0], latlngs[midIndex][1]),
+        basePosition: defaultPosition,
+        savedPosition: Number.isFinite(edge.labelLat) && Number.isFinite(edge.labelLng),
+        position: Number.isFinite(edge.labelLat) && Number.isFinite(edge.labelLng)
+          ? L.latLng(edge.labelLat, edge.labelLng)
+          : null,
+        angle: Number.isFinite(edge.labelAngle) ? edge.labelAngle : angle,
       });
-      edgeLabelMarker.on('dragend', (e) => {
-        const pos = e.target.getLatLng();
-        onEdgeLabelDragEnd(route.id, index, pos.lat, pos.lng);
-      });
-      edgeLabelMarker.addTo(edgeLabelLayer);
     }
+  });
+
+  labels.forEach((descriptor) => {
+    const layout = descriptor.savedPosition
+      ? { position: descriptor.position, displaced: false }
+      : findLabelPosition(map, descriptor.anchor, descriptor.basePosition, descriptor);
+    const position = layout.position;
+    if (descriptor.savedPosition) {
+      const point = map.latLngToLayerPoint(position);
+      const box = measureLabelBox(descriptor.text, descriptor.className, descriptor.fontSize, descriptor.angle, point);
+      registry.occupiedLabelBoxes.push(box);
+    }
+    const anchorPoint = map.latLngToLayerPoint(descriptor.anchor);
+    const positionPoint = map.latLngToLayerPoint(position);
+    const needsLeader = layout.displaced || anchorPoint.distanceTo(positionPoint) > 30;
+    let leaderLine = null;
+    if (needsLeader) {
+      leaderLine = L.polyline([descriptor.anchor, position], {
+        color: route.color,
+        weight: 1,
+        opacity: 0.75,
+        dashArray: '3 4',
+        interactive: false,
+      });
+      leaderLine.addTo(leaderLineLayer);
+    }
+
+    const layer = descriptor.kind === 'vertex' ? vertexLabelLayer : edgeLabelLayer;
+    const marker = L.marker(position, {
+      icon: labelIcon(descriptor.text, descriptor.className, descriptor.fontSize, route.color, descriptor.angle),
+      draggable: true,
+      keyboard: false,
+      riseOnHover: true,
+      zIndexOffset: 1000,
+    });
+    const syncLeader = (position, force = false) => {
+      const anchorPoint = map.latLngToLayerPoint(descriptor.anchor);
+      const positionPoint = map.latLngToLayerPoint(position);
+      if (!leaderLine && (force || anchorPoint.distanceTo(positionPoint) > 30)) {
+        leaderLine = L.polyline([descriptor.anchor, position], {
+          color: route.color,
+          weight: 1,
+          opacity: 0.75,
+          dashArray: '3 4',
+          interactive: false,
+        });
+        leaderLine.addTo(leaderLineLayer);
+      } else if (leaderLine) {
+        leaderLine.setLatLngs([descriptor.anchor, position]);
+      }
+    };
+    marker.on('move', (event) => syncLeader(event.latlng));
+    marker.on('dragend', (event) => {
+      const pos = event.target.getLatLng();
+      if (descriptor.kind === 'vertex') {
+        onVertexLabelDragEnd(route.id, descriptor.id, pos.lat, pos.lng, descriptor.angle);
+      } else {
+        onEdgeLabelDragEnd(route.id, descriptor.index, pos.lat, pos.lng, descriptor.angle);
+      }
+    });
+    marker.on('add', () => {
+      const element = marker.getElement()?.querySelector('.gr-rotatable-label');
+      if (!element) return;
+      if (element.dataset.rotationBound === 'true') return;
+      element.dataset.rotationBound = 'true';
+      startLabelRotation(marker, element, (angle) => {
+        descriptor.angle = angle;
+        const pos = marker.getLatLng();
+        if (descriptor.kind === 'vertex') {
+          onVertexLabelDragEnd(route.id, descriptor.id, pos.lat, pos.lng, angle);
+        } else {
+          onEdgeLabelDragEnd(route.id, descriptor.index, pos.lat, pos.lng, angle);
+        }
+      });
+    });
+    marker.addTo(layer);
+    registry.pendingLabelLayout.push({ marker, savedPosition: descriptor.savedPosition, syncLeader });
   });
 
   if (isActiveRoute || true) {
@@ -355,7 +615,7 @@ export function showRoute(routeId) {
   ensureRouteLayers(routeId);
   const { map } = registry;
   if (!map) return;
-  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
+  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId], registry.leaderLineLayers[routeId]].forEach(
     (layer) => {
       if (layer && !map.hasLayer(layer)) layer.addTo(map);
     }
@@ -366,7 +626,7 @@ export function showRoute(routeId) {
 export function hideRoute(routeId) {
   const { map } = registry;
   if (!map) return;
-  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId]].forEach(
+  [registry.markerLayers[routeId], registry.vertexLabelLayers[routeId], registry.polylineLayers[routeId], registry.edgeLabelLayers[routeId], registry.leaderLineLayers[routeId]].forEach(
     (layer) => {
       if (layer && map.hasLayer(layer)) map.removeLayer(layer);
     }

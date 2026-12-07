@@ -86,6 +86,7 @@ body {
 }
 .gr-vertex-name-label {
   display: block;
+  position: relative;
   width: max-content;
   max-width: 160px;
   box-sizing: border-box;
@@ -116,6 +117,7 @@ body {
 
 .gr-edge-label {
   display: block;
+  position: relative;
   width: max-content;
   max-width: 230px;
   box-sizing: border-box;
@@ -139,6 +141,49 @@ body {
 .gr-vertex-name-label:active,
 .gr-edge-label:active {
   cursor: grabbing;
+}
+.gr-label-rotate-controls {
+  position: absolute;
+  top: -10px;
+  right: -9px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+.gr-rotatable-label:hover .gr-label-rotate-controls,
+.gr-rotatable-label:focus-within .gr-label-rotate-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+.gr-label-rotate-handle {
+  display: flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(15, 23, 42, 0.45);
+  border-radius: 999px;
+  background: #fff;
+  color: #0f172a;
+  font-size: 12px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+.gr-label-rotate-handle:active {
+  cursor: grabbing;
+}
+.gr-label-angle {
+  padding: 1px 3px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  font: 9px/1.2 'JetBrains Mono', monospace;
+  white-space: nowrap;
 }
 .leaflet-div-icon.gr-map-label-anchor {
   border: 0;
