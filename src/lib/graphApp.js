@@ -22,7 +22,7 @@ import {
   nextRequestVersion,
   isCurrentRequest,
 } from './mapRegistry.js';
-import { fetchOsrmEdge, haversineDistanceKm } from './geo.js';
+import { fetchOsrmRouteEdges, detectTurnVertices, haversineDistanceKm } from './geo.js';
 import {
   pathSequence,
   weightSumFormula,
@@ -106,6 +106,9 @@ export function graphApp() {
     mapStyle: 'dark', // 'dark' | 'light'
     vertexSize: 32,
     showVertexNames: true,
+    showEdgeRoadNames: true,
+    turnMinSegmentKm: 0.3,
+    detectingTurnsRouteId: null,
     cleanMode: false,
     mobileViewport: false,
     sidebarOpen: true,
@@ -197,6 +200,8 @@ export function graphApp() {
           this.mapStyle = parsed.mapStyle || 'dark';
           this.vertexSize = Math.min(32, Math.max(12, Number(parsed.vertexSize) || 32));
           this.showVertexNames = parsed.showVertexNames !== false;
+          this.showEdgeRoadNames = parsed.showEdgeRoadNames !== false;
+          this.turnMinSegmentKm = Math.min(2, Math.max(0.05, Number(parsed.turnMinSegmentKm) || 0.3));
         }
       } catch (err) {
         console.warn('GraphRoute Studio: gagal memuat data tersimpan.', err);
@@ -212,6 +217,8 @@ export function graphApp() {
           mapStyle: this.mapStyle,
           vertexSize: this.vertexSize,
           showVertexNames: this.showVertexNames,
+          showEdgeRoadNames: this.showEdgeRoadNames,
+          turnMinSegmentKm: this.turnMinSegmentKm,
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
       } catch (err) {
@@ -241,6 +248,8 @@ export function graphApp() {
         '   • Klik di peta, cari nama jalan, atau tempel koordinat (lat, lng).',
         '   • Geser pin di peta untuk menyesuaikan lokasi; jarak rute akan diperbarui.',
         '   • Gunakan [sisip] atau seret simpul di sidebar untuk mengubah urutannya.',
+        '   • Cukup taruh titik awal & tujuan, lalu klik [Deteksi belokan] —',
+        '     simpul otomatis ditaruh di setiap belokan dan tiap sisi diberi nama jalan.',
         '',
         '3. SCREENSHOT LAPORAN BERSIH',
         '   • Pilih [Fokus 1 Rute], [Light (Cetak)], lalu [Clean Mode].',
@@ -368,7 +377,8 @@ export function graphApp() {
           (routeId, vertexId, lat, lng) => this.onVertexDragEnd(routeId, vertexId, lat, lng),
           (routeId, vertexId) => this.onVertexMarkerClick(routeId, vertexId),
           this.vertexSize,
-          this.showVertexNames
+          this.showVertexNames,
+          this.showEdgeRoadNames
         );
         showRoute(r.id);
       });
@@ -394,6 +404,75 @@ export function graphApp() {
       this.vertexSize = Math.min(32, Math.max(12, Number(size) || 32));
       this.renderActiveLayers();
       this.persist();
+    },
+
+    setEdgeRoadNamesVisible(visible) {
+      this.showEdgeRoadNames = visible;
+      this.renderActiveLayers();
+      this.persist();
+    },
+
+    setTurnMinSegment(km) {
+      this.turnMinSegmentKm = Math.min(2, Math.max(0.05, Number(km) || 0.3));
+      this.persist();
+    },
+
+    // ------------------------------------------------ auto turn detection
+    /**
+     * Replace the route's auto-generated vertices with a fresh set placed at
+     * every turn of the OSRM route through the user's own points (start,
+     * destination and any via-points). Re-running is idempotent: vertices
+     * created by a previous run (`auto: true`) are dropped first, while any
+     * vertex the user placed, dragged or renamed is kept as an anchor.
+     */
+    async autoDetectTurns(routeId) {
+      const route = this.routes.find((r) => r.id === routeId);
+      if (!route) return;
+      const anchors = route.vertices
+        .filter((v) => !v.auto)
+        .map((v) => ({ id: v.id, lat: v.lat, lng: v.lng, name: v.name || '' }));
+      if (anchors.length < 2) {
+        this.showToast('Tentukan dulu minimal titik awal & tujuan');
+        return;
+      }
+
+      this.detectingTurnsRouteId = routeId;
+      const version = nextRequestVersion(routeId);
+      try {
+        const result = await detectTurnVertices(anchors, { minSegmentKm: this.turnMinSegmentKm });
+        if (!isCurrentRequest(routeId, version)) return;
+        route.vertices = result.vertices.map((v) => ({
+          id: v.id || uid('v'),
+          lat: v.lat,
+          lng: v.lng,
+          name: v.name || '',
+          auto: !!v.auto,
+        }));
+        route.edges = result.edges;
+        route.loading = false;
+        this.renderActiveLayers();
+        this.persist();
+        const turns = result.vertices.filter((v) => v.auto).length;
+        this.showToast(`${turns} titik belokan ditambahkan ke ${route.shortName}`);
+      } catch (err) {
+        this.showToast('Gagal mendeteksi belokan — OSRM tidak bisa dihubungi');
+      } finally {
+        if (this.detectingTurnsRouteId === routeId) this.detectingTurnsRouteId = null;
+      }
+    },
+
+    clearAutoTurns(routeId) {
+      const route = this.routes.find((r) => r.id === routeId);
+      if (!route) return;
+      const before = route.vertices.length;
+      route.vertices = route.vertices.filter((v) => !v.auto);
+      if (route.vertices.length === before) return;
+      this.recomputeAndRender(routeId);
+      this.showToast('Titik belokan otomatis dihapus');
+    },
+
+    autoTurnCount(route) {
+      return route ? route.vertices.filter((v) => v.auto).length : 0;
     },
 
     setVertexNamesVisible(visible) {
@@ -612,7 +691,8 @@ export function graphApp() {
         route.shortName = `P${idx + 1}`;
       });
 
-      this.saveState();
+      this.renderActiveLayers();
+      this.persist();
     },
 
     removeVertex(routeId, vertexId) {
@@ -629,6 +709,7 @@ export function graphApp() {
       const vertex = route && route.vertices.find((v) => v.id === vertexId);
       if (vertex) {
         vertex.name = name;
+        vertex.auto = false;
         this.renderActiveLayers();
       }
       this.persist();
@@ -640,6 +721,7 @@ export function graphApp() {
       if (!vertex) return;
       vertex.lat = lat;
       vertex.lng = lng;
+      vertex.auto = false; // a dragged turn point becomes a fixed anchor
       this.recomputeAndRender(routeId);
     },
 
@@ -677,21 +759,24 @@ export function graphApp() {
       const version = nextRequestVersion(routeId);
       route.loading = true;
 
-      const pairs = [];
-      for (let i = 0; i < route.vertices.length - 1; i++) {
-        pairs.push([route.vertices[i], route.vertices[i + 1]]);
-      }
+      const vertices = route.vertices.map((v) => ({ lat: v.lat, lng: v.lng }));
+      const previousNames = route.edges.map((e) => e.roadName || '');
 
       // Seed immediately with Haversine so the UI never shows stale numbers.
-      route.edges = pairs.map(([a, b]) => ({
-        distanceKm: haversineDistanceKm(a.lat, a.lng, b.lat, b.lng),
-        geometry: [[a.lat, a.lng], [b.lat, b.lng]],
-        fallback: true,
-      }));
+      route.edges = vertices.slice(0, -1).map((a, i) => {
+        const b = vertices[i + 1];
+        return {
+          distanceKm: haversineDistanceKm(a.lat, a.lng, b.lat, b.lng),
+          geometry: [[a.lat, a.lng], [b.lat, b.lng]],
+          fallback: true,
+          roadName: previousNames[i] || '',
+          roads: [],
+        };
+      });
 
-      const results = await Promise.all(
-        pairs.map(([a, b]) => fetchOsrmEdge(a.lat, a.lng, b.lat, b.lng))
-      );
+      // One OSRM request for the whole route; each leg also carries the
+      // street name(s) travelled, used to label the edge.
+      const results = await fetchOsrmRouteEdges(vertices);
 
       if (!isCurrentRequest(routeId, version)) return; // a newer edit superseded this fetch
 
@@ -809,11 +894,13 @@ function structuredCloneRoute(route) {
     name: route.name,
     color: route.color,
     loading: !!route.loading,
-    vertices: route.vertices.map((v) => ({ id: v.id, lat: v.lat, lng: v.lng, name: v.name || '' })),
+    vertices: route.vertices.map((v) => ({ id: v.id, lat: v.lat, lng: v.lng, name: v.name || '', auto: !!v.auto })),
     edges: route.edges.map((e) => ({
       distanceKm: e.distanceKm,
       geometry: e.geometry ? e.geometry.map(([lat, lng]) => [lat, lng]) : [],
       fallback: !!e.fallback,
+      roadName: e.roadName || '',
+      roads: Array.isArray(e.roads) ? [...e.roads] : [],
     })),
   };
 }

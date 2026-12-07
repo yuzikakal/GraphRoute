@@ -1,0 +1,71 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits instead of cancelling a running upload.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Secrets/variables come from Settings → Environments → production:
+    #   DEPLOY_TOKEN (secret)   deploy token from the servertunnel dashboard (Aplikasi)
+    #   DEPLOY_URL   (variable) https://dash.edge.autosmartparking.com/deploy/v1/apps/<slug>/releases
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      # Builds the Astro site, embeds dist/ into a Bun server, compiles one binary.
+      # The server is Alpine Linux (musl), so the binary targets musl (needs `apk add libstdc++` there).
+      - name: Build binary
+        run: make build BUN_TARGET=bun-linux-x64-musl
+
+      - name: Deploy to servertunnel
+        env:
+          DEPLOY_URL: ${{ vars.DEPLOY_URL }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$DEPLOY_URL" ] || { echo "::error::Set the DEPLOY_URL variable in the production environment"; exit 1; }
+          [ -n "$DEPLOY_TOKEN" ] || { echo "::error::Set the DEPLOY_TOKEN secret in the production environment"; exit 1; }
+
+          BIN=build/graphroute
+          VERSION="$(date -u +%Y%m%d)-${GITHUB_SHA::7}-r${GITHUB_RUN_NUMBER}"
+          echo "Uploading $VERSION ($(du -h "$BIN" | cut -f1))"
+
+          # The server answers after the new release passed its health check (201),
+          # or with 422 and the log tail if it failed (the previous release keeps serving).
+          code=$(curl -sS -o response.json -w '%{http_code}' --max-time 900 \
+            -X POST "$DEPLOY_URL" \
+            -H "Authorization: Bearer $DEPLOY_TOKEN" \
+            -H "Content-Type: application/octet-stream" \
+            -H "X-Release-Version: $VERSION" \
+            -H "X-Release-Commit: $GITHUB_SHA" \
+            -H "X-Content-Sha256: $(sha256sum "$BIN" | cut -d' ' -f1)" \
+            --data-binary @"$BIN") || code=000
+
+          jq . response.json 2>/dev/null || cat response.json 2>/dev/null || true
+          if [ "$code" != "201" ]; then
+            echo "::error::Deploy failed (HTTP $code)"
+            exit 1
+          fi
+          echo "### Deployed $VERSION" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.data.urls[]? | "- " + .' response.json >> "$GITHUB_STEP_SUMMARY" || true

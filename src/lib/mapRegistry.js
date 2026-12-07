@@ -203,12 +203,20 @@ function edgeLabelOffset(map, latlngs, middleIndex, distance, side) {
  * caller via Alpine.raw / structuredClone) — this function never stores it,
  * it only reads primitive values out of it to build fresh Leaflet objects.
  *
- * @param {object} route - { id, color, vertices: [{id,lat,lng,name}], edges: [{distanceKm, geometry, fallback}] }
+ * @param {object} route - { id, color, vertices: [{id,lat,lng,name,auto}], edges: [{distanceKm, geometry, fallback, roadName}] }
  * @param {boolean} isActiveRoute
  * @param {(routeId: string, vertexId: string, lat: number, lng: number) => void} onDragEnd
  * @param {(routeId: string, vertexId: string) => void} onMarkerClick
  */
-export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vertexSize = 32, showVertexNames = true) {
+export function renderRoute(
+  route,
+  isActiveRoute,
+  onDragEnd,
+  onMarkerClick,
+  vertexSize = 32,
+  showVertexNames = true,
+  showEdgeRoadNames = true
+) {
   const { map } = registry;
   if (!map) return;
 
@@ -269,7 +277,8 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
     polyline.addTo(polylineLayer);
 
     const midIndex = Math.floor(latlngs.length / 2);
-    const distanceLabel = `e${index + 1}: ${edge.distanceKm.toFixed(2)} km${edge.fallback ? ' *' : ''}`;
+    const roadName = showEdgeRoadNames ? (edge.roadName || '').trim() : '';
+    const distanceText = `e${index + 1}: ${edge.distanceKm.toFixed(2)} km${edge.fallback ? ' *' : ''}`;
     const edgeLabelMarker = L.marker(latlngs[midIndex], {
       icon: L.divIcon({
         className: 'gr-edge-label-anchor',
@@ -281,7 +290,13 @@ export function renderRoute(route, isActiveRoute, onDragEnd, onMarkerClick, vert
       keyboard: false,
     });
     const edgeLabelContent = document.createElement('span');
-    edgeLabelContent.textContent = distanceLabel;
+    edgeLabelContent.textContent = distanceText;
+    if (roadName) {
+      const roadLine = document.createElement('span');
+      roadLine.className = 'gr-edge-road';
+      roadLine.textContent = roadName;
+      edgeLabelContent.appendChild(roadLine);
+    }
     edgeLabelMarker.bindTooltip(edgeLabelContent, {
       permanent: true,
       direction: 'center',

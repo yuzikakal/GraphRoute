@@ -16,3 +16,7 @@ npm-debug.log*
 
 # macOS-specific files
 .DS_Store
+
+# compiled release
+build/
+server/assets.gen.ts

@@ -354,6 +354,74 @@ import MapStatus from "../components/MapStatus.astro";
             <span>Nama simpul di peta</span>
           </label>
 
+          <label class="mb-3 flex items-center gap-2 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              :checked="showEdgeRoadNames"
+              @change="setEdgeRoadNamesVisible($event.target.checked)"
+              class="h-3.5 w-3.5 rounded border-navy-600 accent-cyan-400"
+            />
+            <span>Nama jalan di setiap sisi</span>
+          </label>
+
+          <!-- Auto turn detection -->
+          <div
+            x-show="activeRoute && activeRoute.vertices.length >= 2"
+            x-cloak
+            class="mb-3 rounded-lg border border-navy-700 bg-navy-850 px-3 py-2.5 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Titik Belokan Otomatis
+              </span>
+              <span
+                class="text-[10px] font-mono text-slate-500"
+                x-text="activeRoute ? autoTurnCount(activeRoute) + ' otomatis' : ''"
+              ></span>
+            </div>
+            <p class="text-[10px] leading-snug text-slate-500">
+              Simpul awal, tujuan, dan simpul yang kamu buat sendiri dipakai
+              sebagai patokan. Simpul baru ditaruh di setiap belokan (saat nama
+              jalan berganti).
+            </p>
+            <label class="flex items-center gap-2 text-[11px] text-slate-400">
+              <span class="shrink-0">Abaikan ruas &lt;</span>
+              <input
+                type="number"
+                min="0.05"
+                max="2"
+                step="0.05"
+                :value="turnMinSegmentKm"
+                @change="setTurnMinSegment($event.target.value)"
+                class="w-16 rounded bg-navy-800 border border-navy-600 px-1.5 py-0.5 font-mono text-[11px] text-slate-200 outline-none focus:border-accent-cyan/60"
+                aria-label="Panjang ruas minimum dalam km"
+              />
+              <span>km</span>
+            </label>
+            <div class="flex gap-2">
+              <button
+                type="button"
+                @click="autoDetectTurns(activeRoute.id)"
+                :disabled="detectingTurnsRouteId === (activeRoute && activeRoute.id)"
+                class="flex-1 rounded-md bg-accent-cyan/15 border border-accent-cyan/40 px-2 py-1.5 text-[11px] font-semibold text-accent-cyan hover:bg-accent-cyan/25 disabled:opacity-50 disabled:cursor-wait"
+              >
+                <span
+                  x-text="detectingTurnsRouteId === (activeRoute && activeRoute.id) ? 'Mendeteksi…' : (autoTurnCount(activeRoute) ? 'Deteksi ulang belokan' : 'Deteksi belokan')"
+                ></span>
+              </button>
+              <button
+                type="button"
+                x-show="autoTurnCount(activeRoute) > 0"
+                x-cloak
+                @click="clearAutoTurns(activeRoute.id)"
+                class="rounded-md border border-navy-600 px-2 py-1.5 text-[11px] font-semibold text-slate-400 hover:text-rose-400 hover:border-rose-400/40"
+                title="Hapus semua simpul belokan otomatis"
+              >
+                Hapus
+              </button>
+            </div>
+          </div>
+
           <p
             x-show="activeRoute && activeRoute.vertices.length === 0"
             class="text-xs text-slate-500 italic border border-dashed border-navy-600 rounded-lg px-3 py-4 text-center"
@@ -403,6 +471,12 @@ import MapStatus from "../components/MapStatus.astro";
                     :style="`background:${activeRoute.color}`"
                     x-text="`V${index + 1}`"
                   ></span>
+                  <span
+                    x-show="vertex.auto"
+                    x-cloak
+                    class="shrink-0 rounded bg-accent-cyan/10 px-1 text-[9px] font-semibold uppercase tracking-wide text-accent-cyan/80"
+                    title="Dibuat otomatis dari belokan. Geser atau ganti nama untuk menjadikannya patokan tetap."
+                  >auto</span>
                   <input
                     type="text"
                     :value="vertex.name"
@@ -466,6 +540,13 @@ import MapStatus from "../components/MapStatus.astro";
                     class="font-mono text-[11px] font-bold"
                     :class="activeRoute.edges[index] && activeRoute.edges[index].fallback ? 'text-amber-400' : 'text-accent-emerald'"
                     x-text="activeRoute.edges[index] ? activeRoute.edges[index].distanceKm.toFixed(2) + ' km' : ''"
+                  ></span>
+                  <span
+                    x-show="activeRoute.edges[index] && activeRoute.edges[index].roadName"
+                    x-cloak
+                    class="min-w-0 truncate text-[11px] italic text-slate-300"
+                    :title="activeRoute.edges[index] && activeRoute.edges[index].roads && activeRoute.edges[index].roads.length ? 'Melewati: ' + activeRoute.edges[index].roads.join(' → ') : ''"
+                    x-text="activeRoute.edges[index] ? activeRoute.edges[index].roadName : ''"
                   ></span>
                   <span
                     x-show="activeRoute.edges[index] && activeRoute.edges[index].fallback"
