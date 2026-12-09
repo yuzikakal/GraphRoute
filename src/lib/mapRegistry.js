@@ -1321,12 +1321,16 @@ export async function exportMapPng(
     throw new Error("Peta belum siap untuk diekspor.");
   }
 
+  const totalDistanceKm = getRouteTotalDistanceKm(route);
+  const vertices = route?.vertices || [];
   const allPoints = getRouteExportPoints(route);
+  const useSplitTopBottom =
+    totalDistanceKm > 10 && vertices.length >= 4 && allPoints.length > 1;
 
-  // Ukuran A4 Portrait utuh (2250 x 3180 px) tanpa dipecah atas-bawah agar persis seperti di web
-  const A4_WIDTH = 900;
-  const A4_HEIGHT = 1272;
-  const PIXEL_RATIO = 2.5;
+  // Gunakan kanvas virtual A4 lebih besar (1350x1908) saat >10km agar zoom tembus >=14 (ubin jalan detail)
+  const A4_WIDTH = useSplitTopBottom ? 1350 : 900;
+  const A4_HEIGHT = useSplitTopBottom ? 1908 : 1272;
+  const PIXEL_RATIO = useSplitTopBottom ? 2 : 2.5;
 
   const originalStyle = container.getAttribute("style");
   const originalCenter = map.getCenter();
@@ -1366,6 +1370,7 @@ export async function exportMapPng(
     zoomControl.style.display = "none";
   }
 
+  // Matikan sementara animasi fade-in tile Leaflet agar tidak ada bagian peta yang terlihat pudar/putih
   const antiFadeStyle = document.createElement("style");
   antiFadeStyle.textContent = `
     #gr-map .leaflet-tile,
@@ -1418,17 +1423,112 @@ export async function exportMapPng(
   };
 
   try {
-    const fullView = allPoints.length
-      ? calculateExportView(
-          map,
-          allPoints,
-          A4_WIDTH,
-          A4_HEIGHT,
-          activeBearing,
-          64,
-          17,
-        )
-      : { center: originalCenter, zoom: originalZoom };
+    const sections = [];
+
+    if (useSplitTopBottom) {
+      const halfH = A4_HEIGHT / 2;
+      const OUTER_MARGIN_Y = 72;
+      const SIDE_MARGIN_X = 90;
+
+      const metrics12 = getRotatedScreenMetrics(
+        map,
+        allPoints,
+        12,
+        activeBearing,
+      );
+
+      const usableHalfH = Math.max(100, halfH - OUTER_MARGIN_Y);
+      const usableW = Math.max(100, A4_WIDTH - SIDE_MARGIN_X * 2);
+      const halfSpanY12 = Math.max(1, metrics12.spanY / 2);
+
+      const scale = Math.min(
+        usableW / metrics12.spanX,
+        usableHalfH / halfSpanY12,
+      );
+      const sharedZoom = getSafeFittedZoom(
+        map,
+        12 + Math.log2(Math.max(scale, 0.000001)),
+        17.5,
+      );
+
+      const bearingRad = (activeBearing * Math.PI) / 180;
+      const origin = map.project(allPoints[0], sharedZoom);
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+
+      allPoints.forEach((pt) => {
+        const proj = map.project(pt, sharedZoom);
+        const scr = rotateVector(
+          proj.x - origin.x,
+          proj.y - origin.y,
+          bearingRad,
+        );
+        if (scr.x < minX) minX = scr.x;
+        if (scr.x > maxX) maxX = scr.x;
+        if (scr.y < minY) minY = scr.y;
+        if (scr.y > maxY) maxY = scr.y;
+      });
+
+      const sharedCenterX = (minX + maxX) / 2;
+      const midCenterY = (minY + maxY) / 2;
+      const topCenterY = midCenterY - halfH / 2;
+      const bottomCenterY = midCenterY + halfH / 2;
+
+      const screenToLatLng = (scrX, scrY) => {
+        const world = rotateVector(scrX, scrY, -bearingRad);
+        return map.unproject(
+          L.point(origin.x + world.x, origin.y + world.y),
+          sharedZoom,
+        );
+      };
+
+      sections.push(
+        {
+          label: "Bagian Atas",
+          center: screenToLatLng(sharedCenterX, topCenterY),
+          zoom: sharedZoom,
+          width: A4_WIDTH,
+          height: halfH,
+          destY: 0,
+          isLast: false,
+        },
+        {
+          label: "Bagian Bawah",
+          center: screenToLatLng(sharedCenterX, bottomCenterY),
+          zoom: sharedZoom,
+          width: A4_WIDTH,
+          height: halfH,
+          destY: halfH,
+          isLast: true,
+        },
+      );
+    } else {
+      // Rute <= 10 km: 1x capture utuh
+      const fullView = allPoints.length
+        ? calculateExportView(
+            map,
+            allPoints,
+            A4_WIDTH,
+            A4_HEIGHT,
+            activeBearing,
+            75,
+            17,
+          )
+        : { center: originalCenter, zoom: originalZoom };
+
+      sections.push({
+        label: "Utuh",
+        center: fullView.center,
+        zoom: fullView.zoom,
+        width: A4_WIDTH,
+        height: A4_HEIGHT,
+        destY: 0,
+        isLast: true,
+      });
+    }
 
     const canvas = document.createElement("canvas");
     canvas.width = Math.round(A4_WIDTH * PIXEL_RATIO);
@@ -1442,145 +1542,155 @@ export async function exportMapPng(
     context.fillStyle = "#ffffff";
     context.fillRect(0, 0, canvas.width, canvas.height);
 
-    onStatus(`Merender peta A4 (rotasi ${Math.round(activeBearing)}°)...`);
+    const routeLineWidth = useSplitTopBottom ? 6.5 : 5;
 
-    applyBoxSize(A4_WIDTH, A4_HEIGHT);
-    syncViewAndBearing(fullView.center, fullView.zoom, activeBearing);
-    await waitForAnimationFrames(2);
-    await waitForMapTiles(tileLayer, container);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-
-    // Layer 1: Peta dasar (tile)
-    if (overlayPane) overlayPane.style.display = "none";
-    if (markerPane) markerPane.style.display = "none";
-    if (tilePane) tilePane.style.display = originalTilePaneDisplay;
-    if (attributionControl) {
-      attributionControl.style.display = originalAttrDisplay;
-    }
-    await waitForAnimationFrames(2);
-
-    const baseDataUrl = await toPng(container, {
-      width: A4_WIDTH,
-      height: A4_HEIGHT,
-      pixelRatio: PIXEL_RATIO,
-      cacheBust: true,
-      backgroundColor: "#ffffff",
-      filter: (node) =>
-        !node?.classList?.contains("gr-label-rotate-controls"),
-    });
-
-    // Layer 2: Marker & Label
-    if (overlayPane) overlayPane.style.display = "none";
-    if (markerPane) markerPane.style.display = originalMarkerPaneDisplay;
-    if (tilePane) tilePane.style.display = "none";
-    if (attributionControl) attributionControl.style.display = "none";
-    container.style.backgroundColor = "transparent";
-    await waitForAnimationFrames(2);
-
-    const foregroundDataUrl = await toPng(container, {
-      width: A4_WIDTH,
-      height: A4_HEIGHT,
-      pixelRatio: PIXEL_RATIO,
-      cacheBust: true,
-      backgroundColor: "transparent",
-      filter: (node) =>
-        !node?.classList?.contains("gr-label-rotate-controls"),
-    });
-
-    const [baseImage, foregroundImage] = await Promise.all([
-      loadImageFromDataUrl(baseDataUrl),
-      loadImageFromDataUrl(foregroundDataUrl),
-    ]);
-
-    const destW = Math.round(A4_WIDTH * PIXEL_RATIO);
-    const destH = Math.round(A4_HEIGHT * PIXEL_RATIO);
-
-    context.drawImage(baseImage, 0, 0, destW, destH);
-
-    // Gambar garis rute & garis penghubung label sama persis seperti di tampilan web
-    context.save();
-    context.beginPath();
-    context.rect(0, 0, destW, destH);
-    context.clip();
-    context.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, 0);
-
-    // 1. Garis Rute (Edges)
-    (route?.edges || []).forEach((edge, index) => {
-      const from = route?.vertices?.[index];
-      const to = route?.vertices?.[index + 1];
-      const latlngs =
-        Array.isArray(edge.geometry) && edge.geometry.length > 1
-          ? edge.geometry
-          : from && to
-            ? [
-                [from.lat, from.lng],
-                [to.lat, to.lng],
-              ]
-            : [];
-      const points = latlngs.map((pt) => map.latLngToContainerPoint(pt));
-      if (points.length < 2) return;
-
-      const edgeColor = resolveEdgeColor(
-        route.color,
-        index,
-        multiColorEdges,
+    for (let i = 0; i < sections.length; i += 1) {
+      const sec = sections[i];
+      onStatus(
+        sections.length > 1
+          ? `Merender ${sec.label} (${i + 1}/2, rotasi ${Math.round(activeBearing)}°)...`
+          : `Merender peta A4 (rotasi ${Math.round(activeBearing)}°)...`,
       );
 
-      // Efek glow tipis jika multiColorEdges aktif (sesuai tampilan web)
-      if (multiColorEdges) {
+      applyBoxSize(sec.width, sec.height);
+      syncViewAndBearing(sec.center, sec.zoom, activeBearing);
+      await waitForAnimationFrames(2);
+      await waitForMapTiles(tileLayer, container);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      // Layer 1: Peta dasar (tile)
+      if (overlayPane) overlayPane.style.display = "none";
+      if (markerPane) markerPane.style.display = "none";
+      if (tilePane) tilePane.style.display = originalTilePaneDisplay;
+      if (attributionControl) {
+        attributionControl.style.display = sec.isLast
+          ? originalAttrDisplay
+          : "none";
+      }
+      await waitForAnimationFrames(2);
+
+      const baseDataUrl = await toPng(container, {
+        width: sec.width,
+        height: sec.height,
+        pixelRatio: PIXEL_RATIO,
+        cacheBust: true,
+        backgroundColor: "#ffffff",
+        filter: (node) =>
+          !node?.classList?.contains("gr-label-rotate-controls"),
+      });
+
+      // Layer 2: Marker & Label
+      if (overlayPane) overlayPane.style.display = "none";
+      if (markerPane) markerPane.style.display = originalMarkerPaneDisplay;
+      if (tilePane) tilePane.style.display = "none";
+      if (attributionControl) attributionControl.style.display = "none";
+      container.style.backgroundColor = "transparent";
+      await waitForAnimationFrames(2);
+
+      const foregroundDataUrl = await toPng(container, {
+        width: sec.width,
+        height: sec.height,
+        pixelRatio: PIXEL_RATIO,
+        cacheBust: true,
+        backgroundColor: "transparent",
+        filter: (node) =>
+          !node?.classList?.contains("gr-label-rotate-controls"),
+      });
+
+      const [baseImage, foregroundImage] = await Promise.all([
+        loadImageFromDataUrl(baseDataUrl),
+        loadImageFromDataUrl(foregroundDataUrl),
+      ]);
+
+      const destY = Math.round(sec.destY * PIXEL_RATIO);
+      const destW = Math.round(sec.width * PIXEL_RATIO);
+      const destH = Math.round(sec.height * PIXEL_RATIO);
+
+      context.drawImage(baseImage, 0, destY, destW, destH);
+
+      // Gambar garis rute & leader line sesuai tampilan web
+      context.save();
+      context.beginPath();
+      context.rect(0, destY, destW, destH);
+      context.clip();
+      context.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, destY);
+
+      // 1. Garis Rute (Edges)
+      (route?.edges || []).forEach((edge, index) => {
+        const from = route?.vertices?.[index];
+        const to = route?.vertices?.[index + 1];
+        const latlngs =
+          Array.isArray(edge.geometry) && edge.geometry.length > 1
+            ? edge.geometry
+            : from && to
+              ? [
+                  [from.lat, from.lng],
+                  [to.lat, to.lng],
+                ]
+              : [];
+        const points = latlngs.map((pt) => map.latLngToContainerPoint(pt));
+        if (points.length < 2) return;
+
+        const edgeColor = resolveEdgeColor(
+          route.color,
+          index,
+          multiColorEdges,
+        );
+
+        if (multiColorEdges) {
+          context.beginPath();
+          context.moveTo(points[0].x, points[0].y);
+          points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
+          context.strokeStyle = edgeColor;
+          context.globalAlpha = 0.22;
+          context.lineWidth = routeLineWidth * 2;
+          context.lineCap = "round";
+          context.lineJoin = "round";
+          context.setLineDash([]);
+          context.stroke();
+        }
+
         context.beginPath();
         context.moveTo(points[0].x, points[0].y);
         points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
         context.strokeStyle = edgeColor;
-        context.globalAlpha = 0.22;
-        context.lineWidth = 10;
+        context.globalAlpha = 0.95;
+        context.lineWidth = routeLineWidth;
         context.lineCap = "round";
         context.lineJoin = "round";
-        context.setLineDash([]);
-        context.stroke();
-      }
-
-      context.beginPath();
-      context.moveTo(points[0].x, points[0].y);
-      points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
-      context.strokeStyle = edgeColor;
-      context.globalAlpha = 0.95;
-      context.lineWidth = 5;
-      context.lineCap = "round";
-      context.lineJoin = "round";
-      context.setLineDash(edge.fallback ? [6, 6] : []);
-      context.stroke();
-    });
-
-    // 2. Garis Penghubung Label (Leader Lines) - Solid tegas sesuai tampilan web
-    const leaderLines = registry.leaderLineLayers[route.id];
-    if (leaderLines) {
-      leaderLines.eachLayer((leaderLine) => {
-        const points = leaderLine
-          .getLatLngs()
-          .map((point) => map.latLngToContainerPoint(point));
-        if (points.length < 2) return;
-
-        context.beginPath();
-        context.moveTo(points[0].x, points[0].y);
-        points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
-        context.lineCap = "round";
-        context.lineJoin = "round";
-        // context.setLineDash([]); // Solid tanpa putus-putus
-        context.setLineDash([4, 4]); // Putus-putus
-        context.strokeStyle = "#0f172a"; // Hitam di Light, Putih di Dark
-        context.globalAlpha = 0.85;
-        context.lineWidth = 2; // Sama persis dengan leaderStyle di renderRoute
+        context.setLineDash(edge.fallback ? [6, 6] : []);
         context.stroke();
       });
+
+      // 2. Garis Penghubung Label (Leader Lines) - Hitam Putus-putus sesuai tampilan web
+      const leaderLines = registry.leaderLineLayers[route.id];
+      if (leaderLines) {
+        leaderLines.eachLayer((leaderLine) => {
+          const points = leaderLine
+            .getLatLngs()
+            .map((point) => map.latLngToContainerPoint(point));
+          if (points.length < 2) return;
+
+          context.beginPath();
+          context.moveTo(points[0].x, points[0].y);
+          points.slice(1).forEach((point) => context.lineTo(point.x, point.y));
+          context.lineCap = "round";
+          context.lineJoin = "round";
+          context.setLineDash([4, 4]);
+          context.strokeStyle = "#0f172a";
+          context.globalAlpha = 0.85;
+          context.lineWidth = 2;
+          context.stroke();
+        });
+      }
+
+      context.globalAlpha = 1;
+      context.setLineDash([]);
+      context.restore();
+
+      // 3. Tempel Marker & Label
+      context.drawImage(foregroundImage, 0, destY, destW, destH);
     }
-
-    context.globalAlpha = 1;
-    context.setLineDash([]);
-    context.restore();
-
-    // 3. Tempel Marker & Kotak Label di lapisan paling atas
-    context.drawImage(foregroundImage, 0, 0, destW, destH);
 
     return canvas.toDataURL("image/png");
   } finally {
